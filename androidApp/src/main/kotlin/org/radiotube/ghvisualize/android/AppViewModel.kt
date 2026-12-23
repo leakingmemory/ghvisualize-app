@@ -39,6 +39,12 @@ sealed interface Route {
     data object Scanner : Route
     data object Settings : Route
     data class Item(val key: String) : Route
+
+    /** The repository status the desktop sent. */
+    data object Repos : Route
+
+    /** One repository, by its clone's path on the desktop. */
+    data class Repo(val path: String) : Route
 }
 
 data class UiState(
@@ -53,6 +59,8 @@ data class UiState(
     val pendingOffer: PairingOffer? = null,
     val lastPoll: Long? = null,
     val stack: List<Route> = listOf(Route.Home),
+    /** The repositories screen lists only failing checks and conflicts. */
+    val reposFailingOnly: Boolean = false,
 ) {
     val route: Route get() = stack.last()
 }
@@ -153,6 +161,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearStatus() = _ui.update { it.copy(status = null, error = false) }
+
+    fun showFailingReposOnly(on: Boolean) = _ui.update { it.copy(reposFailingOnly = on) }
 
     // Pairing
 

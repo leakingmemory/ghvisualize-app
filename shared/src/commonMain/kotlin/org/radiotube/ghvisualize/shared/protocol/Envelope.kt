@@ -5,15 +5,16 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * What goes inside a sealed message: UTF-8 JSON, one object with a `type`.
- *
- * The desktop does not send anything over the drop-box yet; this is the
- * format this app proposes (see the README). Desktop to phone:
+ * What goes inside a sealed message: UTF-8 JSON, one object with a `type`,
+ * as the desktop's `phone_sync.rs` sends and reads it. Desktop to phone:
  *
  * - `{"v":1,"type":"question","question":{…question.rs JSON…}}`: a
  *   question an agent asks, sent again whenever it changes;
  * - `{"v":1,"type":"conversation","conversation":{…conversation.rs JSON…}}`:
  *   a conversation, sent again whenever an agent replies or reports;
+ * - `{"v":1,"type":"repos","repos":{…repo_status.rs JSON…}}`: the status of
+ *   the repositories the desktop monitors ([RepoSnapshot]), sent again when
+ *   it changes;
  * - `{"v":1,"type":"text","body":"…"}`: a plain note.
  *
  * Phone to desktop:
@@ -33,6 +34,7 @@ data class Envelope(
     val body: String? = null,
     val question: Question? = null,
     val conversation: Conversation? = null,
+    val repos: RepoSnapshot? = null,
     @SerialName("question_id") val questionId: String? = null,
     @SerialName("conversation_id") val conversationId: String? = null,
     val status: QuestionStatus? = null,
@@ -45,6 +47,7 @@ data class Envelope(
         const val TEXT = "text"
         const val QUESTION = "question"
         const val CONVERSATION = "conversation"
+        const val REPOS = "repos"
         const val ANSWER = "answer"
         const val REPLY = "reply"
         const val DISMISS = "dismiss"
@@ -73,6 +76,7 @@ data class Envelope(
                 when {
                     e.type == QUESTION && e.question == null -> text(s)
                     e.type == CONVERSATION && e.conversation == null -> text(s)
+                    e.type == REPOS && e.repos == null -> text(s)
                     else -> e
                 }
             } catch (_: Exception) {

@@ -70,6 +70,7 @@ fun HomeScreen(ui: UiState, model: AppViewModel) {
         }
 
         if (pairing?.status == PairingStatus.Paired) {
+            ReposSummaryCard(ui, model)
             var note by rememberSaveable { mutableStateOf("") }
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 OutlinedTextField(note, { note = it }, Modifier.weight(1f), label = { Text("Note to the desktop") }, singleLine = true)
@@ -81,7 +82,7 @@ fun HomeScreen(ui: UiState, model: AppViewModel) {
             }
         }
 
-        val items = ui.state.items.sortedByDescending { it.sentAt }
+        val items = ui.state.inbox.sortedByDescending { it.sentAt }
         if (items.isEmpty() && pairing?.status == PairingStatus.Paired) {
             Text("Nothing yet. Questions from agents and conversation updates appear here.", Modifier.padding(top = 16.dp))
         }

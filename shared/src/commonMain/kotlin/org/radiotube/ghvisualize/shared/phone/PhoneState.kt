@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import org.radiotube.ghvisualize.shared.dropbox.SeenIds
 import org.radiotube.ghvisualize.shared.identity.InstanceKey
 import org.radiotube.ghvisualize.shared.protocol.Envelope
+import org.radiotube.ghvisualize.shared.protocol.RepoSnapshot
 import org.radiotube.ghvisualize.shared.s3.BucketSettings
 import org.radiotube.ghvisualize.shared.s3.S3Credentials
 import org.radiotube.ghvisualize.shared.sealed.KemCert
@@ -69,10 +70,16 @@ data class PairingState(
     val pairedAt: Long? = null,
 )
 
-/** A received or sent message. Questions and conversations are kept once, newest version. */
+/** The key of the desktop's repository status among the items. */
+const val REPOS_ITEM = "repos"
+
+/**
+ * A received or sent message. Questions, conversations and the repository
+ * status are kept once, newest version.
+ */
 @Serializable
 data class InboxItem(
-    /** `question:q3`, `conversation:t2`, `message:<id>` or `sent:<id>`. */
+    /** `question:q3`, `conversation:t2`, `repos`, `message:<id>` or `sent:<id>`. */
     val key: String,
     val outgoing: Boolean,
     val sentAt: Long,
@@ -98,6 +105,12 @@ data class PhoneState(
     val items: List<InboxItem> = emptyList(),
 ) {
     fun encode(): ByteArray = json.encodeToString(serializer(), this).encodeToByteArray()
+
+    /** The messages and notes for the inbox: everything but the repository status. */
+    val inbox: List<InboxItem> get() = items.filter { it.key != REPOS_ITEM }
+
+    /** The desktop's latest repository status, if it sent one. */
+    fun repoSnapshot(): RepoSnapshot? = items.firstOrNull { it.key == REPOS_ITEM }?.envelope()?.repos
 
     override fun toString() = "PhoneState(paired=${pairing?.status}, items=${items.size})"
 

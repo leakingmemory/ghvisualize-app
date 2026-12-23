@@ -19,6 +19,9 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ghvisualize::dropbox::{BlobStore, DirStore, Mailbox, S3Config, short_id};
 use ghvisualize::instance_key::InstanceKey;
 use ghvisualize::pairing::{self, PairingOffer};
+use ghvisualize::repo_status::{
+    Checks, CloneSnap, CommitSnap, Mergeable, PrSnap, RepoSnap, ReviewState, Snapshot,
+};
 use ghvisualize::sealed::{self, KemCert, ReceivingKeys};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use serde_json::{Value, json};
@@ -106,6 +109,78 @@ fn receiving_keys_from_seed(
     Ok(keys)
 }
 
+/// A repository status with every field: the snapshot of the desktop's
+/// `phone_sync.rs` test (REPOS_VECTOR), which the Kotlin `ReposTest` parses.
+fn sample_snapshot() -> Snapshot {
+    Snapshot {
+        at: 1_800_000_000,
+        repos: vec![
+            RepoSnap {
+                name: "o/app".into(),
+                url: "https://github.com/o/app".into(),
+                path: "/home/u/src/app".into(),
+                fetched_at: 1_799_999_990,
+                error: None,
+                default_branch: "master".into(),
+                open_prs: 2,
+                prs: vec![
+                    PrSnap {
+                        number: 7,
+                        title: "Fix the \"flaky\" test ✓".into(),
+                        author: "alice".into(),
+                        draft: false,
+                        review: Some(ReviewState::ChangesRequested),
+                        checks: Some(Checks::Failure),
+                        mergeable: Mergeable::Mergeable,
+                        branch: "fix-flaky".into(),
+                        updated_at: 1_799_990_000,
+                    },
+                    PrSnap {
+                        number: 8,
+                        title: "Bump serde".into(),
+                        author: "dependabot[bot]".into(),
+                        draft: true,
+                        review: None,
+                        checks: None,
+                        mergeable: Mergeable::Conflicting,
+                        branch: "deps".into(),
+                        updated_at: 1_799_980_000,
+                    },
+                ],
+                commits: vec![CommitSnap {
+                    oid: "f728ddc01234".into(),
+                    title: "Select and copy text".into(),
+                    author: "sigsegv".into(),
+                    at: 1_799_970_000,
+                    checks: Some(Checks::Success),
+                }],
+                local: Some(CloneSnap {
+                    branch: "master".into(),
+                    upstream: Some("origin/master".into()),
+                    ahead: 1,
+                    behind: 2,
+                    dirty: 3,
+                    last_fetch: Some(1_799_900_000),
+                    error: None,
+                }),
+            },
+            RepoSnap {
+                name: "ghe.example.com:o/lib".into(),
+                url: "https://ghe.example.com/o/lib".into(),
+                path: "/home/u/src/lib".into(),
+                fetched_at: 1_799_999_990,
+                error: Some("HTTP 502".into()),
+                open_prs: 4,
+                local: Some(CloneSnap {
+                    error: Some("not a git repository".into()),
+                    ..CloneSnap::default()
+                }),
+                ..RepoSnap::default()
+            },
+        ],
+    }
+}
+
 fn generate(out: &Path) -> Result<()> {
     let work = fresh_dir(&std::env::temp_dir().join("ghv-xcheck-gen"))?;
     let ddir = fresh_dir(&work.join("desktop"))?;
@@ -186,6 +261,14 @@ fn generate(out: &Path) -> Result<()> {
             "request_object": req_object,
             "request_b64": STANDARD.encode(&req),
         }),
+    );
+
+    // The repository status message, as the desktop's phone sync sends it.
+    v.insert(
+        "repos_message".into(),
+        json!(String::from_utf8(ghvisualize::phone_sync::repos_message(
+            &sample_snapshot()
+        ))?),
     );
 
     // Presigned URLs from rusty-s3 at a fixed time.

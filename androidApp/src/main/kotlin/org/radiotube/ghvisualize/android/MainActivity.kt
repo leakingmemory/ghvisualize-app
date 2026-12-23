@@ -15,6 +15,8 @@ import org.radiotube.ghvisualize.android.ui.AppTheme
 import org.radiotube.ghvisualize.android.ui.HomeScreen
 import org.radiotube.ghvisualize.android.ui.ItemScreen
 import org.radiotube.ghvisualize.android.ui.PairingScreen
+import org.radiotube.ghvisualize.android.ui.RepoScreen
+import org.radiotube.ghvisualize.android.ui.ReposScreen
 import org.radiotube.ghvisualize.android.ui.ScannerScreen
 import org.radiotube.ghvisualize.android.ui.SettingsScreen
 
@@ -41,5 +43,7 @@ private fun App(model: AppViewModel) {
         Route.Scanner -> ScannerScreen(onCode = model::codeEntered, onBack = { model.back() })
         Route.Settings -> SettingsScreen(ui, model)
         is Route.Item -> ItemScreen(ui, model, route.key)
+        Route.Repos -> ReposScreen(ui, model)
+        is Route.Repo -> RepoScreen(ui, model, route.path)
     }
 }

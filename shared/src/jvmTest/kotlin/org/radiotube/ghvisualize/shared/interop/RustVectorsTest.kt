@@ -15,6 +15,8 @@ import org.radiotube.ghvisualize.shared.identity.InstanceKey
 import org.radiotube.ghvisualize.shared.identity.PublicKey
 import org.radiotube.ghvisualize.shared.pairing.Pairing
 import org.radiotube.ghvisualize.shared.pairing.PairingOffer
+import org.radiotube.ghvisualize.shared.protocol.Envelope
+import org.radiotube.ghvisualize.shared.protocol.REPOS_VECTOR
 import org.radiotube.ghvisualize.shared.s3.BucketSettings
 import org.radiotube.ghvisualize.shared.s3.S3Credentials
 import org.radiotube.ghvisualize.shared.s3.S3Location
@@ -105,6 +107,15 @@ class RustVectorsTest {
         // HMAC under the one-time secret, and deterministic signatures: identical bytes.
         assertEquals(p.s("request_b64"), B64.standard.encode(Pairing.requestBytes(offer, phone)))
         assertEquals(phone.public, Pairing.checkRequest(B64.standard.decode(p.s("request_b64")), offer))
+    }
+
+    @Test
+    fun the_repository_status_is_the_desktops() {
+        val v = need()
+        assumeTrue("rust-vectors.json predates the repository status", v["repos_message"] != null)
+        // ReposTest's vector is exactly what the desktop's repos_message() writes.
+        assertEquals(REPOS_VECTOR, v.s("repos_message"))
+        assertEquals(2, Envelope.decode(v.s("repos_message").encodeToByteArray()).repos!!.repos.size)
     }
 
     @Test

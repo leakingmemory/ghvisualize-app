@@ -203,18 +203,23 @@ class PhoneClient(
     }
 
     companion object {
-        /** The item a received message becomes; a question or conversation replaces its older version. */
+        /**
+         * The item a received message becomes; a question, conversation or
+         * repository status replaces its older version.
+         */
         fun addReceived(state: PhoneState, received: Received, now: Long): PhoneState {
             val payload = received.plaintext.decodeToString()
             val e = Envelope.decode(received.plaintext)
             val key = when {
                 e.type == Envelope.QUESTION && e.question != null -> "question:${e.question.id}"
                 e.type == Envelope.CONVERSATION && e.conversation != null -> "conversation:${e.conversation.id}"
+                e.type == Envelope.REPOS && e.repos != null -> REPOS_ITEM
                 else -> "message:${received.messageId.toHex()}"
             }
             val old = state.items.firstOrNull { it.key == key }
             if (old != null && old.sentAt > received.sentAt) return state // an older version arrived late
-            val item = InboxItem(key, false, received.sentAt, now, payload, unread = true)
+            // The repository status is a view, not a message to read.
+            val item = InboxItem(key, false, received.sentAt, now, payload, unread = key != REPOS_ITEM)
             return state.copy(items = cap(state.items.filter { it.key != key } + item))
         }
 
