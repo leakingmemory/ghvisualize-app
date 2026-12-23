@@ -1,0 +1,16 @@
+[package]
+name = "ghv-xcheck"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The desktop app, as a path dependency: adjust to where its clone is.
+ghvisualize = { path = "../../../../RustroverProjects/ghvisualize" }
+rusty-s3 = "0.12"
+jiff = { version = "1", default-features = false, features = ["std"] }
+x-wing = { version = "0.1.1", features = ["getrandom", "zeroize"] }
+base64 = "0.23"
+sha2 = "0.11"
+serde_json = "1"
+anyhow = "1"

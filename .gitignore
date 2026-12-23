@@ -1,0 +1,32 @@
+# Gradle
+.gradle/
+build/
+.kotlin/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local configuration (SDK path, signing)
+local.properties
+*.keystore
+*.jks
+
+# Android Studio / IntelliJ
+*.iml
+.idea/*
+!.idea/codeStyles/
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# OS and editor droppings
+.DS_Store
+*.swp
+*~
+
+# Release outputs
+*.apk
+*.aab
+release/
+
+# Rust tools
+target/
