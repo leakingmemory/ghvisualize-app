@@ -21,7 +21,7 @@ import org.radiotube.ghvisualize.shared.wire.toHex
 /** What one [PhoneClient.poll] did. */
 class PollResult(
     val state: PhoneState,
-    /** New messages; the repository status and the drafts do not count. */
+    /** New messages for the inbox: the repository status, the drafts and what is finished do not count. */
     val newItems: Int,
     /** Objects that did not verify or were replays (deleted), with why. */
     val rejected: List<String>,
@@ -160,15 +160,15 @@ class PhoneClient(
         }
         seenStore.state = s
         persist(s)
-        var messages = 0
-        val delivery = mailbox.receive(now) { received ->
-            if (itemKey(received) !in VIEW_ITEMS) messages++
-            seenStore.state = addReceived(seenStore.state, received, now)
+        val received = mutableSetOf<String>()
+        val delivery = mailbox.receive(now) { message ->
+            received += itemKey(message)
+            seenStore.state = addReceived(seenStore.state, message, now)
         }
         s = askForDrafts(seenStore.state, mailbox, now)
         val (sent, unsent) = sendDraftOps(s)
         persist(sent)
-        return PollResult(sent, messages, delivery.rejected, null, unsent)
+        return PollResult(sent, sent.inbox.count { it.key in received }, delivery.rejected, null, unsent)
     }
 
     /**
@@ -247,8 +247,19 @@ class PhoneClient(
         if (s.pairing?.status != PairingStatus.Paired) throw PairingException("The desktop has not trusted this phone yet.")
         val bytes = envelope.encode()
         mailbox(s, keys, NoSeenIds).send(bytes, now)
-        val item = InboxItem("sent:${Crypto.randomBytes(8).toHex()}", true, now, now, bytes.decodeToString())
+        val item = InboxItem(
+            "sent:${Crypto.randomBytes(8).toHex()}", true, now, now, bytes.decodeToString(), saidBefore = saidBefore(s, envelope),
+        )
         return s.copy(items = cap(s.items + item))
+    }
+
+    /** See [InboxItem.saidBefore]; null if [envelope] is not a reply. */
+    private fun saidBefore(state: PhoneState, envelope: Envelope): Int? {
+        if (envelope.type != Envelope.REPLY) return null
+        val key = "conversation:${envelope.conversationId}"
+        val conversation = state.items.firstOrNull { it.key == key }?.envelope()?.conversation ?: return null
+        val underWay = state.inbox.count { it.about == key && it.envelope().body == envelope.body }
+        return conversation.timesSaid(envelope.body.orEmpty()) + underWay
     }
 
     /** Writes, lists, reads and deletes a test object (in the pairing's folder when paired). */
@@ -301,7 +312,8 @@ class PhoneClient(
         /**
          * The item a received message becomes; a question, conversation,
          * repository status or list of drafts replaces its older version.
-         * The latter also ends what the desktop did of the user's changes.
+         * The latter also ends what the desktop did of the user's changes, and
+         * a question or conversation confirms what was sent about it.
          */
         fun addReceived(state: PhoneState, received: Received, now: Long): PhoneState {
             val payload = received.plaintext.decodeToString()
@@ -311,7 +323,7 @@ class PhoneClient(
             if (old != null && old.sentAt > received.sentAt) return state // an older version arrived late
             val item = InboxItem(key, false, received.sentAt, now, payload, unread = key !in VIEW_ITEMS)
             return state.copy(
-                items = cap(state.items.filter { it.key != key } + item),
+                items = cap(state.items.filter { it.key != key }.map { if (!it.confirmed && it.about == key) it.settle(old, item) else it } + item),
                 draftOps = if (key == DRAFTS_ITEM) DraftOp.settle(state.draftOps, e.drafts!!.done) else state.draftOps,
             )
         }

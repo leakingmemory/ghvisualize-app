@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -31,8 +32,6 @@ import org.radiotube.ghvisualize.shared.phone.InboxItem
 import org.radiotube.ghvisualize.shared.phone.PairingStatus
 import org.radiotube.ghvisualize.shared.protocol.Author
 import org.radiotube.ghvisualize.shared.protocol.Conversation
-import org.radiotube.ghvisualize.shared.protocol.ConvStatus
-import org.radiotube.ghvisualize.shared.protocol.Envelope
 import org.radiotube.ghvisualize.shared.protocol.Question
 import org.radiotube.ghvisualize.shared.protocol.QuestionContext
 import org.radiotube.ghvisualize.shared.protocol.QuestionStatus
@@ -42,7 +41,9 @@ import org.radiotube.ghvisualize.shared.protocol.TextAnswer
 fun ItemScreen(ui: UiState, model: AppViewModel, key: String) {
     val item = ui.state.items.firstOrNull { it.key == key }
     LaunchedEffect(key, item?.unread) { if (item?.unread == true) model.markRead(key) }
-    val (kind, title) = item?.let(::describe) ?: ("" to "")
+    // Nothing of a finished one: it shows the desktop's final version.
+    val unconfirmed = remember(ui.state, key) { ui.state.unconfirmed[key].orEmpty() }
+    val (kind, title) = item?.let { describe(it, unconfirmed.isNotEmpty()) } ?: ("" to "")
     Page(kind.ifEmpty { "Item" }, ui, model) {
         if (item == null) {
             Text("This item is gone.")
@@ -57,8 +58,8 @@ fun ItemScreen(ui: UiState, model: AppViewModel, key: String) {
         val e = item.envelope()
         when {
             item.outgoing -> Text(item.payload, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 12.dp))
-            e.question != null -> QuestionView(e.question!!, ui, model, paired)
-            e.conversation != null -> ConversationView(e.conversation!!, ui, model, paired)
+            e.question != null -> QuestionView(e.question!!, unconfirmed, ui, model, paired)
+            e.conversation != null -> ConversationView(e.conversation!!, unconfirmed, ui, model, paired)
             else -> NoteView(e.body ?: item.payload, ui, model, paired)
         }
     }
@@ -72,28 +73,20 @@ fun ContextView(c: QuestionContext?) {
     for (r in c.refs) Text(r.display(), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
 }
 
-/** What this phone already sent about a question or conversation, newest last. */
-private fun sentAbout(ui: UiState, match: (Envelope) -> Boolean): List<InboxItem> =
-    ui.state.items.filter { it.outgoing && match(it.envelope()) }.sortedBy { it.sentAt }
-
 @Composable
-private fun QuestionView(q: Question, ui: UiState, model: AppViewModel, paired: Boolean) {
+private fun QuestionView(q: Question, unconfirmed: List<InboxItem>, ui: UiState, model: AppViewModel, paired: Boolean) {
     if (q.askedBy.isNotBlank()) Text("Asked by ${q.askedBy}", style = MaterialTheme.typography.bodySmall)
     ContextView(q.context)
     Text(q.body, modifier = Modifier.padding(vertical = 12.dp))
-    val answers = sentAbout(ui) { it.type == Envelope.ANSWER && it.questionId == q.id }
     when {
-        q.status != QuestionStatus.Pending -> {
+        q.finished -> {
             Text("Status: ${q.status.name.lowercase()}", style = MaterialTheme.typography.titleSmall)
             q.answer?.let { a ->
                 if (a.choices.isNotEmpty()) Text("Chosen: ${a.choices.joinToString()}")
                 if (a.text.isNotBlank()) Text(a.text)
             }
         }
-        answers.isNotEmpty() -> Text(
-            "You answered ${formatTime(answers.last().sentAt)}; waiting for the desktop to confirm.",
-            style = MaterialTheme.typography.titleSmall,
-        )
+        unconfirmed.isNotEmpty() -> Text(unconfirmedText(unconfirmed.last()), style = MaterialTheme.typography.titleSmall)
         else -> AnswerForm(q, ui, model, paired)
     }
 }
@@ -145,7 +138,7 @@ private fun AnswerForm(q: Question, ui: UiState, model: AppViewModel, paired: Bo
 }
 
 @Composable
-private fun ConversationView(c: Conversation, ui: UiState, model: AppViewModel, paired: Boolean) {
+private fun ConversationView(c: Conversation, unconfirmed: List<InboxItem>, ui: UiState, model: AppViewModel, paired: Boolean) {
     Text(
         "${c.kind.name} · ${c.status.name.lowercase()}" + (c.takenBy?.let { " · taken by ${it.name}" } ?: ""),
         style = MaterialTheme.typography.bodySmall,
@@ -167,15 +160,14 @@ private fun ConversationView(c: Conversation, ui: UiState, model: AppViewModel, 
             }
         }
     }
-    for (s in sentAbout(ui) { it.conversationId == c.id }) {
-        val e = s.envelope()
+    for (s in unconfirmed) {
         Text(
-            if (e.type == Envelope.DISMISS) "You dismissed it ${formatTime(s.sentAt)}." else "You sent ${formatTime(s.sentAt)}: ${e.body}",
+            unconfirmedText(s) + (s.envelope().body?.let { "\n$it" } ?: ""),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 4.dp),
         )
     }
-    if (c.status == ConvStatus.Open) {
+    if (!c.finished) {
         var reply by rememberSaveable(c.id) { mutableStateOf("") }
         OutlinedTextField(reply, { reply = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Ask further") }, minLines = 2)
         Row(Modifier.padding(top = 8.dp)) {

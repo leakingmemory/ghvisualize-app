@@ -83,6 +83,9 @@ data class Question(
     val answer: Answer? = null,
     @SerialName("created_at") val createdAt: String = "",
 ) {
+    /** Answered, declined or withdrawn: nobody waits for an answer any more. */
+    val finished: Boolean get() = status != QuestionStatus.Pending
+
     /** Whether an answer fits the question (the desktop's `check_answer`); null if it does. */
     fun checkAnswer(choices: List<String>, text: String): String? {
         if (options.isNotEmpty()) {
@@ -152,4 +155,10 @@ data class Conversation(
 ) {
     /** Open, and an agent replied last: the user's turn. */
     val waitingForUser: Boolean get() = status == ConvStatus.Open && messages.lastOrNull()?.from == Author.Agent
+
+    /** Dismissed, here or on the desktop. */
+    val finished: Boolean get() = status == ConvStatus.Dismissed
+
+    /** How many of the user's messages say just [text]. */
+    fun timesSaid(text: String): Int = messages.count { it.from == Author.User && it.body.trim() == text.trim() }
 }

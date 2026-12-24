@@ -93,8 +93,54 @@ data class InboxItem(
     /** The plaintext: an [Envelope] as JSON, or any text. */
     val payload: String,
     val unread: Boolean = false,
+    /**
+     * For an answer, reply or dismissal sent from here: the desktop's version
+     * of the question or conversation showed that it was done, or was
+     * finished anyway. It stays so when the desktop opens it again.
+     */
+    val confirmed: Boolean = false,
+    /**
+     * For a reply sent from here: how often the user had said the same in the
+     * conversation, with what was on its way. The desktop's version has this
+     * reply once it says so more often. Null if unknown (sent by a version of
+     * the app that did not keep it).
+     */
+    val saidBefore: Int? = null,
 ) {
     fun envelope(): Envelope = Envelope.decode(payload.encodeToByteArray())
+
+    /** A question or conversation that is finished in the desktop's version. */
+    val finished: Boolean
+        get() {
+            if (outgoing) return false
+            val e = envelope()
+            return e.question?.finished ?: e.conversation?.finished ?: false
+        }
+
+    /** The key of the question or conversation that this answer, reply or dismissal is about; null for anything else. */
+    val about: String?
+        get() {
+            if (!outgoing) return null
+            val e = envelope()
+            return when (e.type) {
+                Envelope.ANSWER -> "question:${e.questionId}"
+                Envelope.REPLY, Envelope.DISMISS -> "conversation:${e.conversationId}"
+                else -> null
+            }
+        }
+
+    /** This sent item after the desktop's version [now] replaced [before] of what it is [about]. */
+    fun settle(before: InboxItem?, now: InboxItem): InboxItem {
+        // What was finished before this version of the app came has no marks yet.
+        val finished = now.finished || before?.finished == true
+        return if (finished || isIn(now)) copy(confirmed = true) else this
+    }
+
+    /** Whether this is a reply that the [conversation] has. */
+    private fun isIn(conversation: InboxItem): Boolean {
+        val said = saidBefore ?: return false
+        return (conversation.envelope().conversation?.timesSaid(envelope().body.orEmpty()) ?: 0) > said
+    }
 }
 
 @Serializable
@@ -116,8 +162,30 @@ data class PhoneState(
 ) {
     fun encode(): ByteArray = json.encodeToString(serializer(), this).encodeToByteArray()
 
-    /** The messages and notes for the inbox: everything but the repository status and the drafts. */
-    val inbox: List<InboxItem> get() = items.filter { it.key !in VIEW_ITEMS }
+    /**
+     * The messages and notes for the inbox: everything but the repository
+     * status, the drafts and what is finished. A question or conversation is
+     * finished when the desktop's version says so, never by what was sent from
+     * here; then what was sent about it goes too, and a reply already when the
+     * desktop's version has it. The items themselves stay: a finished one
+     * keeps older versions that arrive late out, and comes back here if the
+     * desktop opens it again.
+     */
+    val inbox: List<InboxItem>
+        get() {
+            val messages = items.filter { it.key !in VIEW_ITEMS }
+            val finished = messages.filter { it.finished }.map { it.key }.toSet()
+            return messages.filter { it.key !in finished && !it.confirmed && it.about !in finished }
+        }
+
+    /**
+     * What was sent about the open questions and conversations, by their
+     * keys, that waits for the desktop to confirm it; oldest first. Leaves
+     * out replies without [InboxItem.saidBefore]: they may be done already.
+     */
+    val unconfirmed: Map<String, List<InboxItem>>
+        get() = inbox.filter { it.about != null && (it.saidBefore != null || it.envelope().type != Envelope.REPLY) }
+            .sortedBy { it.sentAt }.groupBy { it.about!! }
 
     /** The desktop's latest repository status, if it sent one. */
     fun repoSnapshot(): RepoSnapshot? = items.firstOrNull { it.key == REPOS_ITEM }?.envelope()?.repos

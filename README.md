@@ -18,7 +18,10 @@ Kotlin Multiplatform: the protocol, crypto and S3 client are shared code
   opening, replay protection): implemented to the desktop's formats.
 - Questions, conversations and notes on the phone, with answer, reply and
   dismiss actions. The desktop sends and applies them with its phone sync
-  (see [What the desktop does](#what-the-desktop-does)).
+  (see [What the desktop does](#what-the-desktop-does)). The home screen lists
+  what is open: a finished question or conversation goes from the list once
+  the desktop says so, and until then says that it waits (see
+  [The list](#the-list)).
 - **Repositories** (read-only): the status of the repositories the desktop
   monitors. From the home screen's "Repositories" card: one card per
   repository with badges (open pull requests, failing CI, conflicts, the
@@ -41,7 +44,7 @@ Kotlin Multiplatform: the protocol, crypto and S3 client are shared code
 - Polling happens while the app is in the foreground: every 5 s while
   waiting for the desktop, then every 20 s. There is no background polling
   (WorkManager) yet.
-- Tested on the JVM (73 tests) and as Android host tests (66). Live round
+- Tested on the JVM (82 tests) and as Android host tests (75). Live round
   trips with the desktop's own Rust code worked, through a folder used as the
   bucket (see [Cross-checks](#cross-checks-with-the-desktops-code)).
 - The app compiles, but the APK has not been packaged here and the app has
@@ -223,6 +226,27 @@ At most 50 repositories, the 20 most recently updated open pull requests
 and the last 5 default-branch commits of each, titles cut to 120
 characters; when it would exceed 192 KiB the desktop lists fewer pull
 requests per repository (`open_prs` still counts them all).
+
+### The list
+
+The home screen lists `PhoneState.inbox`:
+
+- **The desktop's version decides.** A question goes from the list when the
+  desktop's version of it is `answered`, `declined` or `withdrawn`, a
+  conversation when it is `dismissed`, wherever that was done. What you do on
+  the phone finishes nothing by itself: the item and what you sent ("Answer to
+  q3: …") stay and say "waiting for the desktop to confirm". When the desktop
+  refuses it, the item stays as the desktop has it, with a note saying why.
+- **What was sent** about a question or conversation goes with it. A reply goes
+  as soon as the desktop's version of the conversation has it: when the user
+  says the same there more often than before the reply. A reply sent by an app
+  version that did not keep that count stays until the conversation is
+  dismissed.
+- **Notes** stay, both ways.
+- **Nothing is deleted.** Finished items stay among the stored ones (the phone
+  keeps the newest 500), so an older version that arrives late does not bring
+  one back, a screen that shows one shows how it ended, and one that the
+  desktop opens again is listed again.
 
 ### Drafts
 

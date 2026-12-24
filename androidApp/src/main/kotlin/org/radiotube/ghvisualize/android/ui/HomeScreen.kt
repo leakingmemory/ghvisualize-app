@@ -16,9 +16,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -29,6 +31,8 @@ import org.radiotube.ghvisualize.shared.phone.InboxItem
 import org.radiotube.ghvisualize.shared.phone.PairingStatus
 import org.radiotube.ghvisualize.shared.protocol.Envelope
 import org.radiotube.ghvisualize.shared.protocol.QuestionStatus
+
+private val Orange = Color(0xFFE68C28)
 
 @Composable
 fun HomeScreen(ui: UiState, model: AppViewModel) {
@@ -83,16 +87,33 @@ fun HomeScreen(ui: UiState, model: AppViewModel) {
             }
         }
 
-        val items = ui.state.inbox.sortedByDescending { it.sentAt }
+        val items = remember(ui.state) { ui.state.inbox.sortedByDescending { it.sentAt } }
+        val unconfirmed = remember(ui.state) { ui.state.unconfirmed }
         if (items.isEmpty() && pairing?.status == PairingStatus.Paired) {
-            Text("Nothing yet. Questions from agents and conversation updates appear here.", Modifier.padding(top = 16.dp))
+            Text("Nothing is open. Questions from agents and conversations appear here until they are finished.", Modifier.padding(top = 16.dp))
         }
-        for (item in items) ItemRow(item) { model.open(Route.Item(item.key)) }
+        for (item in items) {
+            // Shown on what was sent and on the question or conversation it is about.
+            val waiting = (unconfirmed[item.key] ?: unconfirmed[item.about]?.filter { it.key == item.key })?.lastOrNull()
+            ItemRow(item, waiting) { model.open(Route.Item(item.key)) }
+        }
     }
 }
 
-/** A headline and a kind for an item, for lists and titles. */
-fun describe(item: InboxItem): Pair<String, String> {
+/** What was done in [sent] and when, while the desktop has not confirmed it. */
+fun unconfirmedText(sent: InboxItem): String {
+    val e = sent.envelope()
+    val done = when {
+        e.type == Envelope.REPLY -> "Replied"
+        e.type == Envelope.DISMISS -> "Dismissed"
+        e.status == QuestionStatus.Declined -> "Declined"
+        else -> "Answered"
+    }
+    return "$done here ${formatTime(sent.sentAt)}; waiting for the desktop to confirm."
+}
+
+/** A headline and a kind for an item, for lists and titles; [waiting] if the desktop has yet to confirm what was done about it. */
+fun describe(item: InboxItem, waiting: Boolean = false): Pair<String, String> {
     val e = item.envelope()
     return when {
         item.outgoing -> "Sent" to when (e.type) {
@@ -110,15 +131,15 @@ fun describe(item: InboxItem): Pair<String, String> {
         }
         e.conversation != null -> {
             val c = e.conversation!!
-            (if (c.waitingForUser) "Conversation (your turn)" else "Conversation") to c.title
+            (if (c.waitingForUser && !waiting) "Conversation (your turn)" else "Conversation") to c.title
         }
         else -> "Note" to (e.body ?: item.payload)
     }
 }
 
 @Composable
-private fun ItemRow(item: InboxItem, onClick: () -> Unit) {
-    val (kind, title) = describe(item)
+private fun ItemRow(item: InboxItem, waiting: InboxItem?, onClick: () -> Unit) {
+    val (kind, title) = describe(item, waiting != null)
     Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable(onClick = onClick)) {
         Column(Modifier.padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -136,6 +157,7 @@ private fun ItemRow(item: InboxItem, onClick: () -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            waiting?.let { Text(unconfirmedText(it), color = Orange, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
