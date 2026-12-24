@@ -393,4 +393,12 @@ D desktop-show                      # the task t1 is open, with the text from th
   (raw JSON): update the app on every paired phone.
 - Attaching files to a draft, or changing what it is about, is only possible
   on the desktop.
-- No license file yet.
+
+## License
+
+Copyright (C) 2026 Jan-Espen Oversand <sigsegv@radiotube.org>
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See [LICENSE](LICENSE) for the full text.
