@@ -78,7 +78,7 @@ private fun Badges.checks(c: Checks?, fail: Color) {
 }
 
 /** A repository's name, with its clone's folder when another clone has the same name. */
-private fun title(r: RepoStatus, all: List<RepoStatus>): String =
+fun repoTitle(r: RepoStatus, all: List<RepoStatus>): String =
     if (all.count { it.name == r.name } > 1) "${r.name} (${r.dirName})" else r.name
 
 @Composable
@@ -205,7 +205,7 @@ private fun RepoCard(r: RepoStatus, snapshot: RepoSnapshot, onClick: () -> Unit)
     Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable(onClick = onClick)) {
         Column(Modifier.padding(12.dp)) {
             Text(
-                title(r, snapshot.repos),
+                repoTitle(r, snapshot.repos),
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -224,7 +224,7 @@ private fun AlertCard(r: RepoStatus, snapshot: RepoSnapshot, onClick: () -> Unit
     val fail = MaterialTheme.colorScheme.error
     Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable(onClick = onClick)) {
         Column(Modifier.padding(12.dp)) {
-            Text(title(r, snapshot.repos), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(repoTitle(r, snapshot.repos), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (r.branchFailing) {
                 val c = r.commits.first()
                 Text(
@@ -259,7 +259,7 @@ fun RepoScreen(ui: UiState, model: AppViewModel, path: String) {
     val snapshot = ui.state.repoSnapshot()
     val r = snapshot?.repo(path)
     val uri = LocalUriHandler.current
-    val name = r?.let { title(it, snapshot.repos) } ?: "Repository"
+    val name = r?.let { repoTitle(it, snapshot.repos) } ?: "Repository"
     Page(name, ui, model, actions = { TextButton(onClick = model::poll) { Text("Refresh") } }) {
         if (r == null) {
             Text("The desktop no longer sends this repository.", Modifier.padding(top = 16.dp))

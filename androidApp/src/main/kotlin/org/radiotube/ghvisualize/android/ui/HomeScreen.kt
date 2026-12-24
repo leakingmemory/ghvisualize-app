@@ -71,6 +71,7 @@ fun HomeScreen(ui: UiState, model: AppViewModel) {
 
         if (pairing?.status == PairingStatus.Paired) {
             ReposSummaryCard(ui, model)
+            DraftsSummaryCard(ui, model)
             var note by rememberSaveable { mutableStateOf("") }
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 OutlinedTextField(note, { note = it }, Modifier.weight(1f), label = { Text("Note to the desktop") }, singleLine = true)

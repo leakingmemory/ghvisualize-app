@@ -73,13 +73,19 @@ data class PairingState(
 /** The key of the desktop's repository status among the items. */
 const val REPOS_ITEM = "repos"
 
+/** The key of the desktop's list of drafts among the items. */
+const val DRAFTS_ITEM = "drafts"
+
+/** The items that are views of the desktop's state rather than messages to read. */
+val VIEW_ITEMS = setOf(REPOS_ITEM, DRAFTS_ITEM)
+
 /**
- * A received or sent message. Questions, conversations and the repository
- * status are kept once, newest version.
+ * A received or sent message. Questions, conversations, the repository
+ * status and the list of drafts are kept once, newest version.
  */
 @Serializable
 data class InboxItem(
-    /** `question:q3`, `conversation:t2`, `repos`, `message:<id>` or `sent:<id>`. */
+    /** `question:q3`, `conversation:t2`, `repos`, `drafts`, `message:<id>` or `sent:<id>`. */
     val key: String,
     val outgoing: Boolean,
     val sentAt: Long,
@@ -103,11 +109,15 @@ data class PhoneState(
     val pairing: PairingState? = null,
     val seen: SeenIds = SeenIds(),
     val items: List<InboxItem> = emptyList(),
+    /** What the user did with drafts here that the desktop has not done; see [drafts]. */
+    val draftOps: List<DraftOp> = emptyList(),
+    /** The `sentAt` of the repository status that was last looked at for an offer of the drafts. */
+    val draftsOfferSeen: Long? = null,
 ) {
     fun encode(): ByteArray = json.encodeToString(serializer(), this).encodeToByteArray()
 
-    /** The messages and notes for the inbox: everything but the repository status. */
-    val inbox: List<InboxItem> get() = items.filter { it.key != REPOS_ITEM }
+    /** The messages and notes for the inbox: everything but the repository status and the drafts. */
+    val inbox: List<InboxItem> get() = items.filter { it.key !in VIEW_ITEMS }
 
     /** The desktop's latest repository status, if it sent one. */
     fun repoSnapshot(): RepoSnapshot? = items.firstOrNull { it.key == REPOS_ITEM }?.envelope()?.repos

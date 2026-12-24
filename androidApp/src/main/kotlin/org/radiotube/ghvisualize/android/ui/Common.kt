@@ -47,7 +47,7 @@ fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = colors) { Surface(Modifier.fillMaxSize(), content = content) }
 }
 
-/** A screen: title bar (with Back unless [top]), status line, scrolling content. */
+/** A screen: title bar (with Back unless [top], which does [onBack]), status line, scrolling content. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Page(
@@ -57,13 +57,14 @@ fun Page(
     top: Boolean = false,
     actions: @Composable () -> Unit = {},
     scroll: Boolean = true,
+    onBack: () -> Unit = { model.back() },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(title) },
-                navigationIcon = { if (!top) TextButton(onClick = { model.back() }) { Text("Back") } },
+                navigationIcon = { if (!top) TextButton(onClick = onBack) { Text("Back") } },
                 actions = {
                     if (ui.busy) CircularProgressIndicator(Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
                     actions()

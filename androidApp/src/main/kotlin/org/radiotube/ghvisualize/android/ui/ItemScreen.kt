@@ -65,7 +65,7 @@ fun ItemScreen(ui: UiState, model: AppViewModel, key: String) {
 }
 
 @Composable
-private fun ContextView(c: QuestionContext?) {
+fun ContextView(c: QuestionContext?) {
     c ?: return
     val repo = listOf(c.host, "${c.owner}/${c.name}").filter { it.isNotBlank() && it != "/" }.joinToString(" ")
     Text(repo + (c.pr?.let { " · PR #$it" } ?: ""), style = MaterialTheme.typography.bodySmall)

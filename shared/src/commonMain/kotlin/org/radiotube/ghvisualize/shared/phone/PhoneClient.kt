@@ -21,11 +21,14 @@ import org.radiotube.ghvisualize.shared.wire.toHex
 /** What one [PhoneClient.poll] did. */
 class PollResult(
     val state: PhoneState,
+    /** New messages; the repository status and the drafts do not count. */
     val newItems: Int,
     /** Objects that did not verify or were replays (deleted), with why. */
     val rejected: List<String>,
     /** A status line for the user, if any. */
     val notice: String?,
+    /** Why what the user did with drafts could still not be sent, if so. */
+    val unsent: Exception? = null,
 )
 
 /** Kept at most; the oldest go first. */
@@ -105,12 +108,17 @@ class PhoneClient(
             ),
             seen = SeenIds(),
             items = emptyList(),
+            draftOps = emptyList(),
+            draftsOfferSeen = null,
         )
     }
 
     /** Forget the pairing and what came through it; the identity and bucket settings stay. */
     fun unpair(state: PhoneState): PhoneState =
-        state.copy(pairing = null, seen = SeenIds(), items = emptyList(), publishedKeyId = null)
+        state.copy(
+            pairing = null, seen = SeenIds(), items = emptyList(), publishedKeyId = null,
+            draftOps = emptyList(), draftsOfferSeen = null,
+        )
 
     private fun mailbox(state: PhoneState, keys: ReceivingKeys, seen: SeenIdsStore): Mailbox {
         val p = state.pairing ?: throw PairingException("Not paired.")
@@ -119,8 +127,10 @@ class PhoneClient(
 
     /**
      * Check on the pairing and take new messages: rotates and publishes the
-     * receiving key when needed, notices the desktop's acceptance, and
-     * receives (verifies, de-duplicates, deletes) what waits in the inbox.
+     * receiving key when needed, notices the desktop's acceptance,
+     * receives (verifies, de-duplicates, deletes) what waits in the inbox,
+     * asks for the drafts when the desktop offers them, and sends what the
+     * user did with drafts while there was no connection.
      */
     fun poll(state: PhoneState): PollResult {
         val pairing = state.pairing ?: return PollResult(state, 0, emptyList(), null)
@@ -150,10 +160,84 @@ class PhoneClient(
         }
         seenStore.state = s
         persist(s)
-        val delivery = mailbox.receive(now) { received -> seenStore.state = addReceived(seenStore.state, received, now) }
-        s = seenStore.state
+        var messages = 0
+        val delivery = mailbox.receive(now) { received ->
+            if (itemKey(received) !in VIEW_ITEMS) messages++
+            seenStore.state = addReceived(seenStore.state, received, now)
+        }
+        s = askForDrafts(seenStore.state, mailbox, now)
+        val (sent, unsent) = sendDraftOps(s)
+        persist(sent)
+        return PollResult(sent, messages, delivery.rejected, null, unsent)
+    }
+
+    /**
+     * Ask for the drafts if the latest repository status says that the
+     * desktop has them for phones but does not send them here. Desktops from
+     * before drafts say nothing, and would not understand the question.
+     */
+    private fun askForDrafts(state: PhoneState, mailbox: Mailbox, now: Long): PhoneState {
+        val status = state.items.firstOrNull { it.key == REPOS_ITEM } ?: return state
+        if (status.sentAt == state.draftsOfferSeen) return state
+        if (status.envelope().draftsOn == false) {
+            try {
+                mailbox.send(Envelope.draftsOn().encode(), now)
+            } catch (_: Exception) {
+                return state // the next poll asks
+            }
+        }
+        return state.copy(draftsOfferSeen = status.sentAt)
+    }
+
+    /**
+     * What the user did with a draft: a message made by [Envelope.newDraft],
+     * [Envelope.changeDraft], [Envelope.sendDraft] or [Envelope.deleteDraft].
+     * It is saved first and then sent, and kept until the desktop says it is
+     * done; the exception, if any, is why it could not be sent now ([poll]
+     * tries again). [replaces] is the refused request the user went on from,
+     * which is over. One change to a draft at a time: the next one is made to
+     * the version that the desktop sends back.
+     */
+    fun draftAction(state: PhoneState, envelope: Envelope, replaces: String? = null): Pair<PhoneState, Exception?> {
+        if (state.pairing?.status != PairingStatus.Paired) throw PairingException("The desktop has not trusted this phone yet.")
+        val about = state.draftOps.filter { envelope.conversationId != null && it.envelope().conversationId == envelope.conversationId }
+        check(about.none { it.waiting }) { "The desktop has not confirmed your last change to this draft yet." }
+        val others = state.draftOps.filter { op ->
+            // A text that was refused stays until the user goes on from it or discards it.
+            op.request != replaces && op.request != envelope.request && (op !in about || op.envelope().type == Envelope.DRAFT_SAVE)
+        }
+        val s = state.copy(draftOps = others + DraftOp.of(envelope, clock()))
         persist(s)
-        return PollResult(s, delivery.messages.size, delivery.rejected, null)
+        return sendDraftOps(s)
+    }
+
+    /** Send the message of [request] again, in case it got lost; the desktop does it once anyway. */
+    fun sendDraftActionAgain(state: PhoneState, request: String): Pair<PhoneState, Exception?> =
+        sendDraftOps(state.copy(draftOps = state.draftOps.map { if (it.request == request && it.waiting) it.copy(sentAt = null) else it }))
+
+    /** Stop showing [request]; a desktop that has its message still carries it out. */
+    fun forgetDraftAction(state: PhoneState, request: String): PhoneState =
+        state.copy(draftOps = state.draftOps.filter { it.request != request })
+
+    /** Put what is not in the bucket yet there; stops at the first failure. */
+    private fun sendDraftOps(state: PhoneState): Pair<PhoneState, Exception?> {
+        var s = state
+        val unsent = s.draftOps.filter { it.waiting && it.sentAt == null }
+        if (unsent.isEmpty()) return s to null
+        try {
+            val now = clock()
+            val (withKeys, keys) = receivingKeys(s, now)
+            s = withKeys
+            val mailbox = mailbox(s, keys, NoSeenIds)
+            for (op in unsent) {
+                mailbox.send(op.payload.encodeToByteArray(), now)
+                s = s.copy(draftOps = s.draftOps.map { if (it.request == op.request) it.copy(sentAt = now) else it })
+                persist(s)
+            }
+        } catch (e: Exception) {
+            return s to e
+        }
+        return s to null
     }
 
     /** Seal [envelope] for the desktop and drop it in its inbox; it is kept as a sent item. */
@@ -203,27 +287,40 @@ class PhoneClient(
     }
 
     companion object {
+        /** An id for a new request to the desktop. */
+        fun newRequest(): String = Crypto.randomBytes(16).toHex()
+
+        private fun itemKey(received: Received, e: Envelope = Envelope.decode(received.plaintext)): String = when {
+            e.type == Envelope.QUESTION && e.question != null -> "question:${e.question.id}"
+            e.type == Envelope.CONVERSATION && e.conversation != null -> "conversation:${e.conversation.id}"
+            e.type == Envelope.REPOS && e.repos != null -> REPOS_ITEM
+            e.type == Envelope.DRAFTS && e.drafts != null -> DRAFTS_ITEM
+            else -> "message:${received.messageId.toHex()}"
+        }
+
         /**
-         * The item a received message becomes; a question, conversation or
-         * repository status replaces its older version.
+         * The item a received message becomes; a question, conversation,
+         * repository status or list of drafts replaces its older version.
+         * The latter also ends what the desktop did of the user's changes.
          */
         fun addReceived(state: PhoneState, received: Received, now: Long): PhoneState {
             val payload = received.plaintext.decodeToString()
             val e = Envelope.decode(received.plaintext)
-            val key = when {
-                e.type == Envelope.QUESTION && e.question != null -> "question:${e.question.id}"
-                e.type == Envelope.CONVERSATION && e.conversation != null -> "conversation:${e.conversation.id}"
-                e.type == Envelope.REPOS && e.repos != null -> REPOS_ITEM
-                else -> "message:${received.messageId.toHex()}"
-            }
+            val key = itemKey(received, e)
             val old = state.items.firstOrNull { it.key == key }
             if (old != null && old.sentAt > received.sentAt) return state // an older version arrived late
-            // The repository status is a view, not a message to read.
-            val item = InboxItem(key, false, received.sentAt, now, payload, unread = key != REPOS_ITEM)
-            return state.copy(items = cap(state.items.filter { it.key != key } + item))
+            val item = InboxItem(key, false, received.sentAt, now, payload, unread = key !in VIEW_ITEMS)
+            return state.copy(
+                items = cap(state.items.filter { it.key != key } + item),
+                draftOps = if (key == DRAFTS_ITEM) DraftOp.settle(state.draftOps, e.drafts!!.done) else state.draftOps,
+            )
         }
 
-        private fun cap(items: List<InboxItem>): List<InboxItem> =
-            if (items.size <= MAX_ITEMS) items else items.sortedByDescending { it.sentAt }.take(MAX_ITEMS)
+        private fun cap(items: List<InboxItem>): List<InboxItem> {
+            if (items.size <= MAX_ITEMS) return items
+            // The desktop does not send the views again unless they change.
+            val (views, messages) = items.partition { it.key in VIEW_ITEMS }
+            return views + messages.sortedByDescending { it.sentAt }.take(MAX_ITEMS - views.size)
+        }
     }
 }

@@ -28,10 +28,20 @@ Kotlin Multiplatform: the protocol, crypto and S3 client are shared code
   repository's pull requests (author, review, CI, conflicts; tap one for its
   branch and a GitHub link), its local clone and its recent commits. The
   status shows how old it is.
+- **Drafts:** the questions and tasks for agents that you have not sent, on a
+  screen of their own (the home screen's "Drafts" card), marked DRAFT and
+  apart from what waits for you or for agents. Read one, change its text and
+  kind, send it to the agents or delete it, and write a new question or task,
+  about one of the desktop's repositories if you like, to keep as a draft or
+  send at once. A draft's files, pull request, lines and agent are shown and
+  stay as they are; change those on the desktop. What the desktop has not
+  confirmed says so ("NOT ON THE DESKTOP YET") and is kept on the phone, also
+  without a connection. Needs a desktop that has drafts for phones (see
+  [Drafts](#drafts)).
 - Polling happens while the app is in the foreground: every 5 s while
   waiting for the desktop, then every 20 s. There is no background polling
   (WorkManager) yet.
-- Tested on the JVM (60 tests) and as Android host tests (53). Live round
+- Tested on the JVM (73 tests) and as Android host tests (66). Live round
   trips with the desktop's own Rust code worked, through a folder used as the
   bucket (see [Cross-checks](#cross-checks-with-the-desktops-code)).
 - The app compiles, but the APK has not been packaged here and the app has
@@ -76,15 +86,16 @@ shared/                       Kotlin Multiplatform library (targets: jvm, androi
     s3/         SigV4 presigning, S3Store, endpoint and bucket-name checks
     pairing/    PairingOffer (the QR code), pairing request, fetching the desktop's key
     protocol/   message payloads (Envelope), the desktop's Question/Conversation models,
-                the repository status (Repos.kt)
-    phone/      PhoneState (everything the phone keeps) and PhoneClient (pair, poll, send)
+                the repository status (Repos.kt), the drafts (Drafts.kt)
+    phone/      PhoneState (everything the phone keeps), PhoneClient (pair, poll, send) and
+                Drafts (the desktop's drafts with what was done to them here)
   jvmSharedMain/   (shared by jvm and android)
     BouncyCastleCrypto, UrlConnectionTransport (HTTP), DirBlobStore (a folder as the bucket)
   androidMain/
     KeystoreBox / EncryptedFile: the state, encrypted with an Android Keystore key
   commonTest/    unit tests and test vectors; jvmTest/: cross-checks with the Rust code
-androidApp/                   Compose UI: home (list), item detail, repositories, pairing,
-                              scanner, settings
+androidApp/                   Compose UI: home (list), item detail, repositories, drafts,
+                              pairing, scanner, settings
 tools/xcheck/                 Rust tool: vectors and interop runs with the desktop's own crate
 ```
 
@@ -103,6 +114,7 @@ counterpart, and the formats match byte for byte:
 | Message payloads (below) | `phone_sync.rs` | `protocol/Envelope.kt` |
 | Questions and conversations | `question.rs`, `conversation.rs` | `protocol/Models.kt` |
 | Repository status | `repo_status.rs` | `protocol/Repos.kt` |
+| Drafts | `phone_drafts.rs` | `protocol/Drafts.kt`, `phone/Drafts.kt` |
 
 The crypto comes from BouncyCastle's lightweight API (no JCA provider);
 X-Wing, the signatures' hybrid and the sealing are common code on top of it.
@@ -110,8 +122,8 @@ X-Wing, the signatures' hybrid and the sealing are common code on top of it.
 ### What the phone keeps, and where
 
 `PhoneState` holds the instance key's seeds, the receiving keys, the bucket
-settings and keys, the pinned desktop key, the accepted message ids and the
-messages. The app keeps it as one file (`files/state.bin`), encrypted with
+settings and keys, the pinned desktop key, the accepted message ids, the
+messages, and what you did with drafts until the desktop did it. The app keeps it as one file (`files/state.bin`), encrypted with
 AES-256-GCM under a key in the Android Keystore. The key never leaves the
 Keystore, so a copy of the file is useless elsewhere. Backups are off: a
 backup could not be decrypted anyway. `toString()` of anything holding
@@ -172,14 +184,20 @@ A sealed message's plaintext is UTF-8 JSON with a `type`, as the desktop's
 |---|---|
 | desktop → phone | `{"v":1,"type":"question","question":{…question.rs JSON…}}`, sent again whenever the question changes |
 | desktop → phone | `{"v":1,"type":"conversation","conversation":{…conversation.rs JSON…}}`, sent again when an agent replies or reports |
-| desktop → phone | `{"v":1,"type":"repos","repos":{…repo_status.rs JSON…}}`, the repository status, sent again when it changes (read-only: nothing goes back) |
+| desktop → phone | `{"v":1,"type":"repos","repos":{…repo_status.rs JSON…},"drafts_on":false}`, the repository status, sent again when it changes (read-only: nothing goes back); `drafts_on` says whether the desktop sends this phone the drafts |
+| desktop → phone | `{"v":1,"type":"drafts","drafts":{…phone_drafts.rs JSON…}}`, all the drafts, sent again when one changes or a request was handled |
 | either way | `{"v":1,"type":"text","body":"…"}` |
 | phone → desktop | `{"v":1,"type":"answer","question_id":"q3","status":"answered"\|"declined","choices":[…],"text":"…"}` |
 | phone → desktop | `{"v":1,"type":"reply","body":"…","conversation_id":"t3"}` (the user asks further) |
 | phone → desktop | `{"v":1,"type":"dismiss","conversation_id":"t3"}` |
+| phone → desktop | `{"v":1,"type":"drafts-on"}` (asks for the drafts) |
+| phone → desktop | `{"v":1,"type":"draft-save","body":"…","request":"…","kind":"question"\|"task","repo":"o/app","clone":"app","send":false}` (a new one: kept as a draft, or sent to the agents if `send`; `repo` is optional, `clone` only for a repository with several clones) |
+| phone → desktop | `{"v":1,"type":"draft-save","body":"…","conversation_id":"t5","request":"…","rev":"…","kind":"task","send":false}` (changes a draft, and sends it if `send`) |
+| phone → desktop | `{"v":1,"type":"draft-send","conversation_id":"t5","request":"…","rev":"…"}` |
+| phone → desktop | `{"v":1,"type":"draft-delete","conversation_id":"t5","request":"…","rev":"…"}` |
 
-The phone keeps one item per question id and conversation id, and one
-repository status, the newest by `sent_at`. It parses the desktop's JSON as
+The phone keeps one item per question id and conversation id, one
+repository status and one list of drafts, the newest by `sent_at`. It parses the desktop's JSON as
 serde writes it (snake_case fields, kebab-case enums) and ignores unknown
 fields; an unknown enum value reads as null (or `unknown`). Anything that is
 not such JSON is shown as text.
@@ -206,6 +224,43 @@ and the last 5 default-branch commits of each, titles cut to 120
 characters; when it would exceed 192 KiB the desktop lists fewer pull
 requests per repository (`open_prs` still counts them all).
 
+### Drafts
+
+`drafts` (`protocol/Drafts.kt`) looks like this; `to`, `context`, `cut`,
+`attachments`, `more` and `refused` may be left out:
+
+```json
+{"list": [{"id": "t5", "rev": "0f1e…", "kind": "question|task", "title": "…", "to": "claude",
+           "context": {"host": "github.com", "owner": "o", "name": "app", "path": "/home/u/src/app",
+                       "pr": 42, "refs": [{"path": "src/net.rs", "start_line": 80, "line": 95}]},
+           "text": "…", "cut": true, "attachments": ["/home/u/shot.png"], "saved_at": "2027-01-15T08:00:00Z"}],
+ "more": 3, "done": [{"request": "aaaa…", "refused": "…why, if it was not done…"}]}
+```
+
+- **The list is the truth.** The phone never changes its copy. What you do is
+  kept beside it as a request (`PhoneState.draftOps`) and shown as not on the
+  desktop yet, until a list says in `done` that it was handled. A refused one
+  stays, with the reason and your text, until you go on from it or discard it.
+- **Kept first, then sent.** A request is saved on the phone before it goes to
+  the bucket, and each poll sends what could not be sent. "Send again" repeats
+  the message with the same `request` id (32 hex digits the phone makes up);
+  the desktop carries a request out once.
+- **Versions.** `rev` identifies what a draft says. A change names the one it
+  was made to, and the desktop does nothing if the draft says something else
+  by now. The editor notices too: it shows the desktop's text and only
+  replaces it when told to. One change to a draft at a time: the next one
+  waits for the version that comes back.
+- **Limits.** At most 64 KiB of UTF-8 a text. The desktop cuts longer ones
+  (`cut`: they cannot be changed here) and leaves out the oldest drafts beyond
+  512 KiB (`more`).
+- **Older versions.** An app from before drafts would show the list as a note
+  in raw JSON, and a draft sent as a conversation would look like open work.
+  So a desktop only offers the drafts, with `"drafts_on":false` beside the
+  repository status, which older apps ignore; it sends them, as their own
+  message type, once the app asks with `drafts-on`. An older desktop would
+  answer messages about drafts with a "not done" note: without the offer the
+  app sends none, and says that the desktop needs a newer version.
+
 ## What the desktop does
 
 The desktop (ghvisualize 0.2.0 and later, `phone_sync.rs`) syncs with each
@@ -215,15 +270,17 @@ paired phone every 20 seconds while its window runs, and once on
 1. publishes its receiving-key certificate when the key rotates (weekly),
    and daily anyway;
 2. takes the phone's messages and applies them: `answer`, `reply`,
-   `dismiss`, and `text` notes, which become new questions for the agents.
-   What cannot be applied comes back to the phone as a note saying why;
+   `dismiss`, `text` notes, which become new questions for the agents, and
+   the `draft-…` requests. What cannot be applied comes back to the phone as a note saying why;
 3. sends every open question and conversation that changed, and the final
    state of those the phone has once they close;
 4. sends the repository status when it changed, and at most hourly when only
    its time did. The window makes it with each refresh (one light GraphQL
    query per repository, only while a phone is paired, plus `git` in the
    clone) and saves it as `instance/repo-status.json`;
-   `ghvisualize-agent phone-sync` sends that file as it is.
+   `ghvisualize-agent phone-sync` sends that file as it is;
+5. sends the drafts when they changed, to a phone that asked for them. Agents
+   never see a draft, also not one written on a phone, until you send it.
 
 What it does not do yet: remove a paired phone (from `peers.json` and its
 folder in the bucket). The phone's actions on the repository status are
@@ -258,7 +315,9 @@ that part.
 
 `ReposTest` parses `REPOS_VECTOR`, the desktop's repository status message
 byte for byte: the desktop's `phone_sync.rs` test asserts that its
-`repos_message()` writes exactly that string.
+`repos_message()` writes exactly that string. `DraftsTest` does the same for
+the drafts (`DRAFTS_VECTOR`, the desktop's `drafts_message()`) and for the
+phone's messages about them, which the desktop's tests parse.
 
 A live interop run uses a folder as the bucket, which both sides can use
 (the desktop's `DirStore`):
@@ -286,6 +345,16 @@ P phone-repos                       # receives it and checks it against REPOS_VE
 D desktop-sync                      # nothing new: sends nothing
 ```
 
+And for the drafts, in new folders after `D desktop-accept`; the phone's step
+asks for them, changes one and writes one, sends one and deletes one, then
+finds none left:
+
+```sh
+D desktop-repos; D desktop-draft
+for i in 1 2 3 4; do D desktop-sync; P phone-drafts; done
+D desktop-show                      # the task t1 is open, with the text from the phone
+```
+
 ## Known differences and limits
 
 - Ed25519 verification is BouncyCastle's. ed25519-dalek's `verify_strict`
@@ -298,4 +367,6 @@ D desktop-sync                      # nothing new: sends nothing
   that fails. It is as current as the desktop's last refresh.
 - App versions before the repository status show its messages as notes
   (raw JSON): update the app on every paired phone.
+- Attaching files to a draft, or changing what it is about, is only possible
+  on the desktop.
 - No license file yet.

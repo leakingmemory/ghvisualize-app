@@ -12,6 +12,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.radiotube.ghvisualize.android.ui.AppTheme
+import org.radiotube.ghvisualize.android.ui.DraftEditor
+import org.radiotube.ghvisualize.android.ui.DraftScreen
+import org.radiotube.ghvisualize.android.ui.DraftsScreen
 import org.radiotube.ghvisualize.android.ui.HomeScreen
 import org.radiotube.ghvisualize.android.ui.ItemScreen
 import org.radiotube.ghvisualize.android.ui.PairingScreen
@@ -45,5 +48,8 @@ private fun App(model: AppViewModel) {
         is Route.Item -> ItemScreen(ui, model, route.key)
         Route.Repos -> ReposScreen(ui, model)
         is Route.Repo -> RepoScreen(ui, model, route.path)
+        Route.Drafts -> DraftsScreen(ui, model)
+        is Route.Draft -> DraftScreen(ui, model, route.key)
+        is Route.EditDraft -> DraftEditor(ui, model, route)
     }
 }

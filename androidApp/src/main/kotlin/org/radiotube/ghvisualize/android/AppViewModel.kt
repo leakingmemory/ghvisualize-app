@@ -23,6 +23,7 @@ import org.radiotube.ghvisualize.shared.phone.PairingStatus
 import org.radiotube.ghvisualize.shared.phone.PhoneClient
 import org.radiotube.ghvisualize.shared.phone.PhoneState
 import org.radiotube.ghvisualize.shared.phone.StoredCredentials
+import org.radiotube.ghvisualize.shared.phone.drafts
 import org.radiotube.ghvisualize.shared.protocol.Envelope
 import org.radiotube.ghvisualize.shared.protocol.QuestionStatus
 import org.radiotube.ghvisualize.shared.s3.BucketSettings
@@ -45,6 +46,19 @@ sealed interface Route {
 
     /** One repository, by its clone's path on the desktop. */
     data class Repo(val path: String) : Route
+
+    /** The user's drafts for agents. */
+    data object Drafts : Route
+
+    /** One draft, by its id or the request that writes it. */
+    data class Draft(val key: String) : Route
+
+    /**
+     * Writing: the draft [id], or a new question or task. With [request],
+     * going on from what was written in that request, which the desktop
+     * refused.
+     */
+    data class EditDraft(val id: String? = null, val request: String? = null) : Route
 }
 
 data class UiState(
@@ -78,7 +92,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val client = PhoneClient(
         storeFor = { bucket, creds -> S3Store(S3Location.of(bucket), SigV4Authorizer(creds), UrlConnectionTransport(), ::now) },
         clock = ::now,
-        persist = ::save,
+        // Also in memory: what is saved here must not be undone when the
+        // operation fails later on.
+        persist = { save(it); current = it },
     )
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -220,12 +236,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     onSuccess = { r ->
                         val status = when {
                             r.rejected.isNotEmpty() -> "Refused ${r.rejected.size} object(s) that did not verify: ${r.rejected.first()}"
+                            r.unsent != null -> notSentYet(r.unsent!!)
                             r.notice != null -> r.notice
                             r.newItems > 0 -> "${r.newItems} new."
                             u.error -> null // an earlier failure is over
                             else -> u.status
                         }
-                        u.copy(status = status, error = r.rejected.isNotEmpty(), lastPoll = now())
+                        u.copy(status = status, error = r.rejected.isNotEmpty() || r.unsent != null, lastPoll = now())
                     },
                     onFailure = { u.copy(status = message(it), error = true, lastPoll = now()) },
                 )
@@ -262,4 +279,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun dismiss(conversationId: String) = op("Dismissed.") { client.send(it, Envelope.dismiss(conversationId)) }
 
     fun sendText(body: String) = op("Sent.") { client.send(it, Envelope.text(body)) }
+
+    // Drafts
+
+    private fun notSentYet(e: Exception) = "Not sent yet; it is kept here and tried again. ${message(e)}"
+
+    /** Something the user did with a draft: kept until the desktop did it. Leaves the editor. */
+    fun draftAction(envelope: Envelope, replaces: String? = null) = draftOp(leaveEditor = true) { client.draftAction(it, envelope, replaces) }
+
+    fun sendDraftActionAgain(request: String) = draftOp { client.sendDraftActionAgain(it, request) }
+
+    fun forgetDraftAction(request: String) = op { client.forgetDraftAction(it, request) }
+
+    /** Back from the editor, past the screen of a draft that is another one now. */
+    private fun afterEditing(u: UiState): List<Route> {
+        if (u.route !is Route.EditDraft) return u.stack
+        val drafts = u.state.drafts()
+        return u.stack.dropLast(1).dropLastWhile { it is Route.Draft && drafts.find(it.key) == null }
+    }
+
+    private fun draftOp(leaveEditor: Boolean = false, block: (PhoneState) -> Pair<PhoneState, Exception?>) {
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = true) }
+            val result = locked(block)
+            _ui.update { u ->
+                result.fold(
+                    onSuccess = { unsent ->
+                        u.copy(
+                            busy = false,
+                            // Until the desktop confirms it, the draft itself says that it waits.
+                            status = unsent?.let(::notSentYet),
+                            error = unsent != null,
+                            stack = if (leaveEditor) afterEditing(u) else u.stack,
+                        )
+                    },
+                    onFailure = { u.copy(busy = false, status = message(it), error = true) },
+                )
+            }
+        }
+    }
 }
