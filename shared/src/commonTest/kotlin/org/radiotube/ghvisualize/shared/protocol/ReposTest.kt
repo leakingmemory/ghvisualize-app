@@ -6,6 +6,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.radiotube.ghvisualize.shared.dropbox.Received
+import org.radiotube.ghvisualize.shared.phone.BucketAccess
+import org.radiotube.ghvisualize.shared.phone.Desktop
+import org.radiotube.ghvisualize.shared.phone.PairingState
+import org.radiotube.ghvisualize.shared.phone.PairingStatus
 import org.radiotube.ghvisualize.shared.phone.PhoneClient
 import org.radiotube.ghvisualize.shared.phone.PhoneState
 import org.radiotube.ghvisualize.shared.phone.REPOS_ITEM
@@ -114,7 +118,7 @@ class ReposTest {
     @Test
     fun the_phone_keeps_the_newest_status_out_of_the_inbox() {
         fun received(at: Long, json: String) = Received(json.encodeToByteArray(), at, byteArrayOf(at.toByte()))
-        var s = PhoneState()
+        var s = Desktop(PairingState("p", "", "SHA256:…", "", PairingStatus.Paired, 0), BucketAccess())
         s = PhoneClient.addReceived(s, received(100, REPOS_VECTOR), 101)
         s = PhoneClient.addReceived(s, received(100, """{"v":1,"type":"text","body":"hi"}"""), 101)
         val item = s.items.single { it.key == REPOS_ITEM }
@@ -130,7 +134,7 @@ class ReposTest {
         assertEquals(1800000900L, s.repoSnapshot()!!.at)
         assertEquals(1, s.items.count { it.key == REPOS_ITEM })
         // It survives the state's encoding.
-        assertEquals(s.repoSnapshot(), PhoneState.decode(s.encode()).repoSnapshot())
+        assertEquals(s.repoSnapshot(), PhoneState.decode(PhoneState(desktops = listOf(s)).encode()).current!!.repoSnapshot())
     }
 
     @Test

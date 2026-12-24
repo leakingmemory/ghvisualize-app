@@ -42,6 +42,12 @@ const val KEEP_FOR: Long = 30L * 24 * 3600
 /** How long peers may seal to a certificate: created + ROTATE_AFTER + 7 days. */
 const val VALID_FOR: Long = ROTATE_AFTER + 7L * 24 * 3600
 
+/**
+ * How long a message can still come for a receiving key (44 days): sealed on
+ * its certificate's last day, and accepted for [KEEP_FOR] after that.
+ */
+const val NEEDED_FOR: Long = VALID_FOR + KEEP_FOR
+
 /** Something wrong with a certificate or a message; the text says what. */
 class SealedException(message: String) : Exception(message)
 
@@ -136,12 +142,12 @@ class ReceivingKeys(keys: List<ReceivingKey>) {
 
     companion object {
         /**
-         * Like the desktop's `load_or_rotate`: drop keys past [KEEP_FOR], and
+         * Like the desktop's `load_or_rotate`: drop keys past [keepFor], and
          * make a new one when the newest is due for rotation (or there is none).
          * Returns the keys and whether a new one was made (to be published).
          */
-        fun rotate(existing: List<ReceivingKey>, instance: InstanceKey, now: Long): Pair<ReceivingKeys, Boolean> {
-            val kept = existing.filter { now - it.cert.created <= KEEP_FOR }.sortedByDescending { it.cert.created }
+        fun rotate(existing: List<ReceivingKey>, instance: InstanceKey, now: Long, keepFor: Long = KEEP_FOR): Pair<ReceivingKeys, Boolean> {
+            val kept = existing.filter { now - it.cert.created <= keepFor }.sortedByDescending { it.cert.created }
             val due = kept.firstOrNull()?.let { now - it.cert.created >= ROTATE_AFTER } ?: true
             val keys = if (due) listOf(ReceivingKey.create(instance, now)) + kept else kept
             return ReceivingKeys(keys) to due

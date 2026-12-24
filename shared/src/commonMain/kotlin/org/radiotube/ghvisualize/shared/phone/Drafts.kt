@@ -100,7 +100,7 @@ class Drafts(
     val refused: Int get() = entries.count { it.op?.refused != null }
 }
 
-fun PhoneState.drafts(): Drafts {
+fun Desktop.drafts(): Drafts {
     val supported = items.firstOrNull { it.key == REPOS_ITEM }?.let { it.envelope().draftsOn != null }
     // A desktop put back to an older version says nothing about drafts any more: the list is outdated.
     val list = if (supported == true) items.firstOrNull { it.key == DRAFTS_ITEM }?.envelope()?.drafts else null

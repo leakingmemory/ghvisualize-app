@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import org.radiotube.ghvisualize.android.AppViewModel
 import org.radiotube.ghvisualize.android.UiState
+import org.radiotube.ghvisualize.shared.phone.Desktop
 import org.radiotube.ghvisualize.shared.phone.InboxItem
 import org.radiotube.ghvisualize.shared.phone.PairingStatus
 import org.radiotube.ghvisualize.shared.protocol.Author
@@ -38,11 +39,11 @@ import org.radiotube.ghvisualize.shared.protocol.QuestionStatus
 import org.radiotube.ghvisualize.shared.protocol.TextAnswer
 
 @Composable
-fun ItemScreen(ui: UiState, model: AppViewModel, key: String) {
-    val item = ui.state.items.firstOrNull { it.key == key }
-    LaunchedEffect(key, item?.unread) { if (item?.unread == true) model.markRead(key) }
+fun ItemScreen(ui: UiState, model: AppViewModel, desktop: Desktop, key: String) {
+    val item = desktop.items.firstOrNull { it.key == key }
+    LaunchedEffect(desktop.id, key, item?.unread) { if (item?.unread == true) model.markRead(desktop.id, key) }
     // Nothing of a finished one: it shows the desktop's final version.
-    val unconfirmed = remember(ui.state, key) { ui.state.unconfirmed[key].orEmpty() }
+    val unconfirmed = remember(desktop, key) { desktop.unconfirmed[key].orEmpty() }
     val (kind, title) = item?.let { describe(it, unconfirmed.isNotEmpty()) } ?: ("" to "")
     Page(kind.ifEmpty { "Item" }, ui, model) {
         if (item == null) {
@@ -54,13 +55,14 @@ fun ItemScreen(ui: UiState, model: AppViewModel, key: String) {
             (if (item.outgoing) "Sent " else "Sent by the desktop ") + formatTime(item.sentAt),
             style = MaterialTheme.typography.bodySmall,
         )
-        val paired = ui.state.pairing?.status == PairingStatus.Paired
+        // Enough to send something: the desktop trusts this phone, and nothing else is going on.
+        val canSend = desktop.pairing.status == PairingStatus.Paired && !ui.busy
         val e = item.envelope()
         when {
             item.outgoing -> Text(item.payload, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 12.dp))
-            e.question != null -> QuestionView(e.question!!, unconfirmed, ui, model, paired)
-            e.conversation != null -> ConversationView(e.conversation!!, unconfirmed, ui, model, paired)
-            else -> NoteView(e.body ?: item.payload, ui, model, paired)
+            e.question != null -> QuestionView(e.question!!, unconfirmed, model, desktop, canSend)
+            e.conversation != null -> ConversationView(e.conversation!!, unconfirmed, model, desktop, canSend)
+            else -> NoteView(e.body ?: item.payload, model, desktop, canSend)
         }
     }
 }
@@ -74,7 +76,7 @@ fun ContextView(c: QuestionContext?) {
 }
 
 @Composable
-private fun QuestionView(q: Question, unconfirmed: List<InboxItem>, ui: UiState, model: AppViewModel, paired: Boolean) {
+private fun QuestionView(q: Question, unconfirmed: List<InboxItem>, model: AppViewModel, desktop: Desktop, canSend: Boolean) {
     if (q.askedBy.isNotBlank()) Text("Asked by ${q.askedBy}", style = MaterialTheme.typography.bodySmall)
     ContextView(q.context)
     Text(q.body, modifier = Modifier.padding(vertical = 12.dp))
@@ -87,12 +89,12 @@ private fun QuestionView(q: Question, unconfirmed: List<InboxItem>, ui: UiState,
             }
         }
         unconfirmed.isNotEmpty() -> Text(unconfirmedText(unconfirmed.last()), style = MaterialTheme.typography.titleSmall)
-        else -> AnswerForm(q, ui, model, paired)
+        else -> AnswerForm(q, model, desktop, canSend)
     }
 }
 
 @Composable
-private fun AnswerForm(q: Question, ui: UiState, model: AppViewModel, paired: Boolean) {
+private fun AnswerForm(q: Question, model: AppViewModel, desktop: Desktop, canSend: Boolean) {
     var chosen by rememberSaveable(q.id) { mutableStateOf(listOf<String>()) }
     var text by rememberSaveable(q.id) { mutableStateOf("") }
     var problem by rememberSaveable(q.id) { mutableStateOf<String?>(null) }
@@ -124,13 +126,13 @@ private fun AnswerForm(q: Question, ui: UiState, model: AppViewModel, paired: Bo
         Button(
             onClick = {
                 problem = q.checkAnswer(chosen, text)
-                if (problem == null) model.answer(q.id, QuestionStatus.Answered, chosen, text)
+                if (problem == null) model.answer(desktop.id, q.id, QuestionStatus.Answered, chosen, text)
             },
-            enabled = paired && !ui.busy,
+            enabled = canSend,
         ) { Text("Answer") }
         OutlinedButton(
-            onClick = { model.answer(q.id, QuestionStatus.Declined, emptyList(), text) },
-            enabled = paired && !ui.busy,
+            onClick = { model.answer(desktop.id, q.id, QuestionStatus.Declined, emptyList(), text) },
+            enabled = canSend,
             modifier = Modifier.padding(start = 8.dp),
         ) { Text("Decline") }
     }
@@ -138,7 +140,7 @@ private fun AnswerForm(q: Question, ui: UiState, model: AppViewModel, paired: Bo
 }
 
 @Composable
-private fun ConversationView(c: Conversation, unconfirmed: List<InboxItem>, ui: UiState, model: AppViewModel, paired: Boolean) {
+private fun ConversationView(c: Conversation, unconfirmed: List<InboxItem>, model: AppViewModel, desktop: Desktop, canSend: Boolean) {
     Text(
         "${c.kind.name} · ${c.status.name.lowercase()}" + (c.takenBy?.let { " · taken by ${it.name}" } ?: ""),
         style = MaterialTheme.typography.bodySmall,
@@ -171,8 +173,8 @@ private fun ConversationView(c: Conversation, unconfirmed: List<InboxItem>, ui: 
         var reply by rememberSaveable(c.id) { mutableStateOf("") }
         OutlinedTextField(reply, { reply = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Ask further") }, minLines = 2)
         Row(Modifier.padding(top = 8.dp)) {
-            Button(onClick = { model.reply(c.id, reply); reply = "" }, enabled = paired && reply.isNotBlank() && !ui.busy) { Text("Send") }
-            OutlinedButton(onClick = { model.dismiss(c.id) }, enabled = paired && !ui.busy, modifier = Modifier.padding(start = 8.dp)) {
+            Button(onClick = { model.reply(desktop.id, c.id, reply); reply = "" }, enabled = canSend && reply.isNotBlank()) { Text("Send") }
+            OutlinedButton(onClick = { model.dismiss(desktop.id, c.id) }, enabled = canSend, modifier = Modifier.padding(start = 8.dp)) {
                 Text("Dismiss")
             }
         }
@@ -180,13 +182,13 @@ private fun ConversationView(c: Conversation, unconfirmed: List<InboxItem>, ui: 
 }
 
 @Composable
-private fun NoteView(body: String, ui: UiState, model: AppViewModel, paired: Boolean) {
+private fun NoteView(body: String, model: AppViewModel, desktop: Desktop, canSend: Boolean) {
     Text(body, modifier = Modifier.padding(vertical = 12.dp))
     var reply by rememberSaveable { mutableStateOf("") }
     OutlinedTextField(reply, { reply = it }, Modifier.fillMaxWidth(), label = { Text("Reply") }, minLines = 2)
     Button(
-        onClick = { model.sendText(reply); reply = "" },
-        enabled = paired && reply.isNotBlank() && !ui.busy,
+        onClick = { model.sendText(desktop.id, reply); reply = "" },
+        enabled = canSend && reply.isNotBlank(),
         modifier = Modifier.padding(top = 8.dp),
     ) { Text("Send") }
 }

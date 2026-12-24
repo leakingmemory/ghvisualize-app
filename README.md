@@ -1,10 +1,10 @@
 # ghvisualize for Android
 
 A phone companion for [ghvisualize](https://github.com/leakingmemory/ghvisualize),
-the desktop app: it pairs with a desktop by scanning a QR code and exchanges
-end-to-end sealed messages with it through an S3-compatible bucket (the
-desktop's "drop-box"). The bucket is untrusted: everything in it is signed,
-and messages are encrypted to the recipient.
+the desktop app: it pairs with one or more desktops, each by scanning a QR
+code, and exchanges end-to-end sealed messages with them through an
+S3-compatible bucket (the desktop's "drop-box"). The bucket is untrusted:
+everything in it is signed, and messages are encrypted to the recipient.
 
 Kotlin Multiplatform: the protocol, crypto and S3 client are shared code
 (tested on the JVM); the app is Jetpack Compose.
@@ -14,6 +14,11 @@ Kotlin Multiplatform: the protocol, crypto and S3 client are shared code
 - Pairing (scan or paste the code, pin the desktop's key, pairing request,
   waiting for the desktop to trust the phone): implemented to the desktop's
   formats.
+- **Several desktops:** the phone can be paired with any number, and one is
+  open at a time. With more than one, a selection box at the top of the home
+  screen shows which, and switches; everything in the app is about that one.
+  The box also says when another desktop has something unread (see
+  [Several desktops](#several-desktops)).
 - Sealed message exchange (receiving-key certificates, rotation, sealing,
   opening, replay protection): implemented to the desktop's formats.
 - Questions, conversations and notes on the phone, with answer, reply and
@@ -41,12 +46,13 @@ Kotlin Multiplatform: the protocol, crypto and S3 client are shared code
   confirmed says so ("NOT ON THE DESKTOP YET") and is kept on the phone, also
   without a connection. Needs a desktop that has drafts for phones (see
   [Drafts](#drafts)).
-- Polling happens while the app is in the foreground: every 5 s while
-  waiting for the desktop, then every 20 s. There is no background polling
-  (WorkManager) yet.
-- Tested on the JVM (82 tests) and as Android host tests (75). Live round
-  trips with the desktop's own Rust code worked, through a folder used as the
-  bucket (see [Cross-checks](#cross-checks-with-the-desktops-code)).
+- Polling happens while the app is in the foreground: the open desktop every
+  5 s while waiting for it to trust the phone, then every 20 s, and the
+  others every 60 s. There is no background polling (WorkManager) yet.
+- Tested on the JVM (112 tests) and as Android host tests (105). Live round
+  trips with the desktop's own Rust code worked, also with two desktops,
+  through a folder used as the bucket (see
+  [Cross-checks](#cross-checks-with-the-desktops-code)).
 - The app compiles, but the APK has not been packaged here and the app has
   not been run on a device or emulator yet.
 
@@ -90,13 +96,16 @@ shared/                       Kotlin Multiplatform library (targets: jvm, androi
     pairing/    PairingOffer (the QR code), pairing request, fetching the desktop's key
     protocol/   message payloads (Envelope), the desktop's Question/Conversation models,
                 the repository status (Repos.kt), the drafts (Drafts.kt)
-    phone/      PhoneState (everything the phone keeps), PhoneClient (pair, poll, send) and
-                Drafts (the desktop's drafts with what was done to them here)
+    phone/      PhoneState (everything the phone keeps: its identity and the desktops),
+                Desktop (everything of one desktop), PhoneClient (pair, poll, send: always
+                for one desktop) and Drafts (the desktop's drafts with what was done to them here)
   jvmSharedMain/   (shared by jvm and android)
-    BouncyCastleCrypto, UrlConnectionTransport (HTTP), DirBlobStore (a folder as the bucket)
+    BouncyCastleCrypto, UrlConnectionTransport (HTTP), DirBlobStore (a folder as the bucket),
+    phone/Phone (the state while the app runs: saving, several operations at once)
   androidMain/
     KeystoreBox / EncryptedFile: the state, encrypted with an Android Keystore key
-  commonTest/    unit tests and test vectors; jvmTest/: cross-checks with the Rust code
+  commonTest/    unit tests and test vectors; jvmSharedTest/: with threads;
+                 jvmTest/: cross-checks with the Rust code
 androidApp/                   Compose UI: home (list), item detail, repositories, drafts,
                               pairing, scanner, settings
 tools/xcheck/                 Rust tool: vectors and interop runs with the desktop's own crate
@@ -109,7 +118,7 @@ counterpart, and the formats match byte for byte:
 |---|---|---|
 | Instance key: Ed25519 + ML-DSA-65; signature = both halves; context `ghvisualize-instance-key-v1`; fingerprint = SHA-256 of the key blob | `instance_key.rs` | `identity/InstanceKey.kt` |
 | X-Wing (X25519 + ML-KEM-768), draft-connolly-cfrg-xwing-kem as the `x-wing` 0.1 crate does it; non-contributory X25519 refused | `x-wing` crate | `crypto/XWing.kt` |
-| Receiving-key certificates, rotation (7 days), keep (30 days), validity (14 days) | `sealed.rs` | `sealed/Sealed.kt` |
+| Receiving-key certificates, rotation (7 days), keep (30 days; the phone longer if a desktop was out of reach), validity (14 days) | `sealed.rs` | `sealed/Sealed.kt` |
 | Sealed message: X-Wing → HKDF-SHA256 → ChaCha20-Poly1305 (zero nonce, header as AAD), signed by the sender | `sealed.rs` | `sealed/Sealed.kt` |
 | `<prefix>/certs/<id>.cert`, `<prefix>/to-<id>/<random>.bin`, seen ids | `dropbox.rs` | `dropbox/Mailbox.kt` |
 | S3 through presigned SigV4 URLs (120 s, `UNSIGNED-PAYLOAD`), ListObjectsV2 with `encoding-type=url` | `dropbox.rs`, rusty-s3 | `s3/SigV4.kt`, `s3/S3.kt` |
@@ -124,14 +133,28 @@ X-Wing, the signatures' hybrid and the sealing are common code on top of it.
 
 ### What the phone keeps, and where
 
-`PhoneState` holds the instance key's seeds, the receiving keys, the bucket
-settings and keys, the pinned desktop key, the accepted message ids, the
-messages, and what you did with drafts until the desktop did it. The app keeps it as one file (`files/state.bin`), encrypted with
-AES-256-GCM under a key in the Android Keystore. The key never leaves the
-Keystore, so a copy of the file is useless elsewhere. Backups are off: a
-backup could not be decrypted anyway. `toString()` of anything holding
-secrets leaves them out, and error messages never include keys or signed
-URLs. The app writes no logs.
+`PhoneState` holds the instance key's seeds and a `Desktop` for each paired
+desktop: its pinned key, your name for it, the bucket settings and keys, the
+receiving keys, the accepted message ids, the messages, and what you did with
+drafts until the desktop did it. The app keeps it as one file
+(`files/state.bin`), encrypted with AES-256-GCM under a key in the Android
+Keystore. The key never leaves the Keystore, so a copy of the file is useless
+elsewhere. Backups are off: a backup could not be decrypted anyway.
+`toString()` of anything holding secrets leaves them out, and error messages
+never include keys or signed URLs. The app writes no logs.
+
+- **From the app for one desktop.** Its file (format 1) is read as a state
+  with that desktop: identity, receiving keys, pairing, bucket keys, accepted
+  ids, messages and drafts stay, so nothing needs to be paired again. The file
+  changes to format 2 with the first change after that, such as a new message.
+- **Going back to that app** does not work without pairing again. It finds
+  its identity in the new file, but no pairing. As long as nothing is saved
+  there (pairing, Settings) the file stays, and the newer app goes on with it;
+  once something is, the desktops are gone from it.
+- **A file that cannot be read** (damaged, from a newer app, or its Keystore
+  key is missing) is never replaced by itself: the app says so, does nothing
+  else, and offers to try again or to start afresh. Starting afresh keeps the
+  file as `state.bin.unreadable-<time>`.
 
 S3 access goes through the `S3Authorizer` interface. Today it is
 `SigV4Authorizer`, which presigns with the phone's own key pair. A
@@ -177,6 +200,45 @@ it as text ("Copy the code as text").
    certificate. When the phone sees that certificate and it verifies, it
    shows itself as paired. If the desktop rejects the request (deletes it),
    the phone says so.
+
+## Several desktops
+
+The phone has one identity for all desktops, and pairs with each as above
+(**Pair**, or "Pair another desktop…" in the selection box). The new one is
+open then; the others stay.
+
+- **Kept apart.** Ids such as `q3` or `t2` exist on every desktop, so all that
+  belongs to one is in its `Desktop`, and `PhoneClient` only ever gets one.
+  What you do on a screen names the desktop the screen was about: it is done
+  there, also when it finishes after you opened another one. If it fails, the
+  message says for which desktop. Opening another desktop closes the screens
+  of the one before; a text you were typing stays with its desktop.
+- **At the same time.** `Phone` runs one operation at a time for each desktop
+  and those of different ones side by side. A bucket out of reach holds up only
+  its own desktop; the selection box shows the error with that desktop. Desktops
+  can share a bucket (each pairing has its own folder) or not.
+- **Names.** Desktops do not send one: the pairing code has none, and the
+  comment in every desktop's key line is `ghvisualize`. Until you name a desktop
+  (**Pair** screen, only on this phone) it is called by the start of its
+  fingerprint, which the selection box shows beside the name too.
+- **The ones that are not open** are polled as well, less often. They must be:
+  a desktop seals only to a certificate that is less than 14 days old, and
+  would stop sending after that. Each desktop has its own receiving keys on the
+  phone. A key goes when it is 30 days old and the desktop's messages were
+  taken; if the desktop cannot be reached, only after 44 days (14 + 30), when
+  every message sealed to it would be refused as too old anyway.
+- **Pairing again** with a desktop that is there already (the same key) updates
+  its entry. The messages stay, because the desktop does not send again what it
+  sent this phone before, and so do the accepted ids, so that nothing can be
+  replayed. Until the desktop trusts the phone again it uses the old folder, so
+  the phone still takes messages from there, up to 10 minutes after that, and
+  moves what the desktop had not taken to the new folder. Meanwhile it cannot
+  send anything; what you did with drafts goes out afterwards.
+- **Unpairing** (**Pair** screen, asks first) forgets only the open desktop, and
+  opens another one. The desktop is not told, and cannot remove a phone yet: it
+  goes on leaving sealed messages in the old folder until the phone's certificate
+  runs out, after 14 days at most. If you pair with it again later, it sends only
+  what has changed since.
 
 ## Messages
 
@@ -229,7 +291,7 @@ requests per repository (`open_prs` still counts them all).
 
 ### The list
 
-The home screen lists `PhoneState.inbox`:
+The home screen lists the open desktop's `Desktop.inbox`:
 
 - **The desktop's version decides.** A question goes from the list when the
   desktop's version of it is `answered`, `declined` or `withdrawn`, a
@@ -244,9 +306,9 @@ The home screen lists `PhoneState.inbox`:
   dismissed.
 - **Notes** stay, both ways.
 - **Nothing is deleted.** Finished items stay among the stored ones (the phone
-  keeps the newest 500), so an older version that arrives late does not bring
-  one back, a screen that shows one shows how it ended, and one that the
-  desktop opens again is listed again.
+  keeps the newest 500 of each desktop), so an older version that arrives late
+  does not bring one back, a screen that shows one shows how it ended, and one
+  that the desktop opens again is listed again.
 
 ### Drafts
 
@@ -262,7 +324,7 @@ The home screen lists `PhoneState.inbox`:
 ```
 
 - **The list is the truth.** The phone never changes its copy. What you do is
-  kept beside it as a request (`PhoneState.draftOps`) and shown as not on the
+  kept beside it as a request (`Desktop.draftOps`) and shown as not on the
   desktop yet, until a list says in `done` that it was handled. A refused one
   stays, with the reason and your text, until you go on from it or discard it.
 - **Kept first, then sent.** A request is saved on the phone before it goes to
@@ -354,6 +416,11 @@ GHV_INTEROP_STEP=phone-pair GHV_INTEROP_STORE=$STORE GHV_INTEROP_WORK=$WORK ./gr
 GHV_INTEROP_STEP=phone-poll GHV_INTEROP_STORE=$STORE GHV_INTEROP_WORK=$WORK ./gradlew :shared:jvmTest --tests '*InteropStepTest*' --rerun
 (cd $X && cargo run -- desktop-receive $STORE $WORK)
 ```
+
+`phone-…` steps are about the desktop whose code is in the work folder. For two
+desktops on one phone, use one `STORE` and a `WORK` for each, whose
+`phone-state.json` are links to the same file; `desktop-ask` (below) gives both
+the ids q1 and t1, and `phone-answer` answers them.
 
 The same with the desktop's own phone sync, for the repository status
 (`D` runs a step of the desktop's `phone_sync::tests::interop_step`, `P` one

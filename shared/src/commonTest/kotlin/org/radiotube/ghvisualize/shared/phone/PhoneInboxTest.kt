@@ -8,6 +8,7 @@ import kotlin.test.assertTrue
 import org.radiotube.ghvisualize.shared.dropbox.Mailbox
 import org.radiotube.ghvisualize.shared.dropbox.MemoryBlobStore
 import org.radiotube.ghvisualize.shared.dropbox.MemorySeenIdsStore
+import org.radiotube.ghvisualize.shared.identity.InstanceKey
 import org.radiotube.ghvisualize.shared.pairing.PairingOffer
 import org.radiotube.ghvisualize.shared.pairing.TestDesktop
 import org.radiotube.ghvisualize.shared.protocol.Author
@@ -24,7 +25,8 @@ import org.radiotube.ghvisualize.shared.sealed.T
 class PhoneInboxTest {
     private var now = T
     private val store = MemoryBlobStore()
-    private val client = PhoneClient({ _, _ -> store }, { now })
+    private val me = InstanceKey.generate()
+    private val client = PhoneClient(me, { _, _ -> store }, { now })
     private lateinit var desktop: Mailbox
 
     private val q3 = Question(id = "q3", title = "Ship it?")
@@ -38,40 +40,44 @@ class PhoneInboxTest {
     private val dismissed = t3.copy(status = ConvStatus.Dismissed)
 
     /** A phone that a desktop trusts, with the question q3 and the conversation t3. */
-    private fun phone(): PhoneState {
+    private fun phone(): Desktop {
         val d = TestDesktop(store, "AKIDPHONE", "phone-secret")
         d.publishOffer()
-        val s = client.pair(PhoneState(), PairingOffer.fromUri(d.offer.toUri()))
+        val s = client.pair(null, PairingOffer.fromUri(d.offer.toUri()))
         val keys = ReceivingKeys.rotate(emptyList(), d.instance, now).first
-        desktop = Mailbox(store, d.offer.prefix, d.instance, keys, client.instanceKey(s).public, MemorySeenIdsStore())
+        desktop = Mailbox(store, d.offer.prefix, d.instance, keys, me.public, MemorySeenIdsStore())
         desktop.publishCert()
         return s.gets(q3).gets(t3)
     }
 
-    private fun PhoneState.poll(vararg sent: Envelope): PollResult {
+    private fun Desktop.poll(vararg sent: Envelope): PollResult {
         for (e in sent) desktop.send(e.encode(), ++now)
         return client.poll(this)
     }
 
-    private fun PhoneState.gets(q: Question) = poll(Envelope(type = Envelope.QUESTION, question = q)).state
+    private fun Desktop.gets(q: Question) = poll(Envelope(type = Envelope.QUESTION, question = q)).desktop
 
-    private fun PhoneState.gets(c: Conversation) = poll(Envelope(type = Envelope.CONVERSATION, conversation = c)).state
+    private fun Desktop.gets(c: Conversation) = poll(Envelope(type = Envelope.CONVERSATION, conversation = c)).desktop
 
-    private fun PhoneState.getsNote(body: String) = poll(Envelope.text(body)).state
+    private fun Desktop.getsNote(body: String) = poll(Envelope.text(body)).desktop
 
-    private fun PhoneState.sends(e: Envelope): PhoneState {
+    private fun Desktop.sends(e: Envelope): Desktop {
         now += 1
         return client.send(this, e)
     }
+
+    /** [desktop] saved, [changed], and read again. */
+    private fun saved(desktop: Desktop, changed: (String) -> String): Desktop =
+        PhoneState.decode(changed(PhoneState(desktops = listOf(desktop)).encode().decodeToString()).encodeToByteArray()).current!!
 
     private val answer = Envelope.answer("q3", QuestionStatus.Answered, emptyList(), "Yes")
     private val dismissal = Envelope.dismiss("t3")
 
     /** The list: the keys of what came from the desktop and the types of what was sent, sorted. */
-    private fun PhoneState.list(): List<String> =
+    private fun Desktop.list(): List<String> =
         inbox.map { i -> if (i.outgoing) i.envelope().type else i.key.replace(Regex("message:.*"), "note") }.sorted()
 
-    private fun PhoneState.waiting(): Map<String, List<String>> = unconfirmed.mapValues { (_, sent) -> sent.map { it.envelope().type } }
+    private fun Desktop.waiting(): Map<String, List<String>> = unconfirmed.mapValues { (_, sent) -> sent.map { it.envelope().type } }
 
     @Test
     fun an_answered_question_stays_until_the_desktop_confirms() {
@@ -82,7 +88,7 @@ class PhoneInboxTest {
         assertEquals(waiting, s.list())
         assertEquals(mapOf("question:q3" to listOf("answer")), s.waiting())
         // Also over polls that bring nothing, or a newer version that is still open.
-        s = s.poll().state
+        s = s.poll().desktop
         s = s.gets(q3.copy(title = "Ship it now?"))
         assertEquals(waiting, s.list())
         assertEquals(mapOf("question:q3" to listOf("answer")), s.waiting())
@@ -93,7 +99,7 @@ class PhoneInboxTest {
         // It is still there for a screen that shows it, in its final version, and so is the answer.
         assertEquals(QuestionStatus.Answered, s.items.single { it.key == "question:q3" }.envelope().question!!.status)
         assertTrue(s.items.single { it.outgoing }.confirmed)
-        assertEquals(s, PhoneState.decode(s.encode()))
+        assertEquals(s, saved(s) { it })
     }
 
     @Test
@@ -137,7 +143,7 @@ class PhoneInboxTest {
         s = s.poll(
             Envelope.text("Not done on the desktop: q3 is already answered."),
             Envelope(type = Envelope.QUESTION, question = q3.copy(status = QuestionStatus.Answered)),
-        ).state
+        ).desktop
         assertEquals(listOf("conversation:t3", "dismiss", "note", "note"), s.list())
     }
 
@@ -147,7 +153,7 @@ class PhoneInboxTest {
         assertEquals(listOf("question:q3"), s.list())
         // An older, open version that arrives late does not bring it back.
         desktop.send(Envelope(type = Envelope.CONVERSATION, conversation = t3).encode(), now - 2)
-        s = s.poll().state
+        s = s.poll().desktop
         assertEquals(listOf("question:q3"), s.list())
 
         s = s.gets(t3.with("One more thing"))
@@ -186,10 +192,10 @@ class PhoneInboxTest {
     @Test
     fun items_of_earlier_app_versions_go_as_well() {
         // As they were kept before: finished ones and what was sent, without marks.
-        fun old(s: PhoneState) = s.encode().decodeToString()
-            .replace(",\"confirmed\":false", "").replace(",\"confirmed\":true", "").replace(Regex(",\"saidBefore\":(null|\\d+)"), "")
-            .also { assertFalse("confirmed" in it || "saidBefore" in it) }
-            .let { PhoneState.decode(it.encodeToByteArray()) }
+        fun old(s: Desktop) = saved(s) { json ->
+            json.replace(",\"confirmed\":false", "").replace(",\"confirmed\":true", "").replace(Regex(",\"saidBefore\":(null|\\d+)"), "")
+                .also { assertFalse("confirmed" in it || "saidBefore" in it) }
+        }
         var s = old(phone().sends(answer).gets(q3.copy(status = QuestionStatus.Answered)).sends(Envelope.reply("t3", "Thanks")))
         // Whether the desktop has the reply cannot be told: it stays, but nothing says that it waits.
         s = s.gets(t3.with("Thanks"))
@@ -213,7 +219,7 @@ class PhoneInboxTest {
             Envelope(type = Envelope.CONVERSATION, conversation = dismissed),
         )
         assertEquals(1, r.newItems)
-        s = r.state
+        s = r.desktop
         assertEquals(listOf("note", "question:q4", "text"), s.list())
     }
 }

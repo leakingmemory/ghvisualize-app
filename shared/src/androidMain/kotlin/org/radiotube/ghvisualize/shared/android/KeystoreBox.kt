@@ -9,6 +9,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.radiotube.ghvisualize.shared.phone.StateFile
 
 /**
  * Encrypts data with an AES-256-GCM key that lives in the Android Keystore
@@ -20,8 +21,10 @@ import javax.crypto.spec.GCMParameterSpec
 class KeystoreBox(private val alias: String = "ghvisualize-state") {
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
+    private fun savedKey(): SecretKey? = keyStore.getKey(alias, null) as? SecretKey
+
     private fun key(): SecretKey {
-        (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
+        savedKey()?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -44,8 +47,10 @@ class KeystoreBox(private val alias: String = "ghvisualize-state") {
 
     fun decrypt(blob: ByteArray): ByteArray {
         if (blob.size < 1 + IV_SIZE + 16 || blob[0] != VERSION) throw IOException("not an encrypted state file")
+        // Never a new key here: it would take the place of one that is only out of reach now.
+        val key = savedKey() ?: throw IOException("the key for the saved data is not in the Keystore")
         val c = Cipher.getInstance(TRANSFORMATION)
-        c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, blob, 1, IV_SIZE))
+        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob, 1, IV_SIZE))
         return c.doFinal(blob, 1 + IV_SIZE, blob.size - 1 - IV_SIZE)
     }
 
@@ -66,20 +71,25 @@ class KeystoreBox(private val alias: String = "ghvisualize-state") {
  * A file whose whole content is encrypted with a [KeystoreBox], replaced
  * atomically (written to a temporary file, then renamed).
  */
-class EncryptedFile(private val file: File, private val box: KeystoreBox) {
-    /** Null when there is no file yet. */
-    fun read(): ByteArray? {
+class EncryptedFile(private val file: File, private val box: KeystoreBox) : StateFile {
+    override fun read(): ByteArray? {
         if (!file.exists()) return null
         return box.decrypt(file.readBytes())
     }
 
-    fun write(plaintext: ByteArray) {
+    override fun write(bytes: ByteArray) {
         val tmp = File(file.parentFile, "${file.name}.tmp")
         tmp.outputStream().use { out ->
-            out.write(box.encrypt(plaintext))
+            out.write(box.encrypt(bytes))
             out.fd.sync()
         }
         if (!tmp.renameTo(file)) throw IOException("could not replace ${file.name}")
+    }
+
+    override fun setAside() {
+        if (!file.exists()) return
+        val aside = File(file.parentFile, "${file.name}.unreadable-${System.currentTimeMillis()}")
+        if (!file.renameTo(aside)) throw IOException("could not put ${file.name} aside")
     }
 
     fun delete() {

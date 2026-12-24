@@ -8,13 +8,16 @@ import org.junit.Assume.assumeTrue
 import org.radiotube.ghvisualize.shared.dropbox.DirBlobStore
 import org.radiotube.ghvisualize.shared.pairing.PairingOffer
 import org.radiotube.ghvisualize.shared.phone.PairingStatus
+import org.radiotube.ghvisualize.shared.phone.Phone
 import org.radiotube.ghvisualize.shared.phone.PhoneClient
-import org.radiotube.ghvisualize.shared.phone.PhoneState
+import org.radiotube.ghvisualize.shared.phone.PollResult
 import org.radiotube.ghvisualize.shared.phone.REPOS_ITEM
+import org.radiotube.ghvisualize.shared.phone.StateFile
 import org.radiotube.ghvisualize.shared.phone.drafts
 import org.radiotube.ghvisualize.shared.protocol.ConvKind
 import org.radiotube.ghvisualize.shared.protocol.ConvStatus
 import org.radiotube.ghvisualize.shared.protocol.Envelope
+import org.radiotube.ghvisualize.shared.protocol.QuestionStatus
 import org.radiotube.ghvisualize.shared.protocol.REPOS_VECTOR
 import org.radiotube.ghvisualize.shared.s3.S3Credentials
 
@@ -39,40 +42,67 @@ import org.radiotube.ghvisualize.shared.s3.S3Credentials
  * desktop's last sync makes possible (see the README):
  *
  *   GHV_INTEROP_STEP=phone-drafts …         # phone: asks for them, changes, sends and deletes some
+ *
+ * Each step is about the desktop whose code is in `<work>/offer.uri`. For
+ * several desktops, give each a work folder and make the `phone-state.json`
+ * in them links to one file:
+ *
+ *   GHV_INTEROP_STEP=phone-answer …         # phone: answers q1 and replies in t1 (desktop-ask)
  */
 class InteropStepTest {
     private val step = System.getenv("GHV_INTEROP_STEP")
     private val storeDir = System.getenv("GHV_INTEROP_STORE")?.let(::File)
     private val workDir = System.getenv("GHV_INTEROP_WORK")?.let(::File)
 
-    private fun client() = PhoneClient({ _, _ -> DirBlobStore(storeDir!!) }, { System.currentTimeMillis() / 1000 })
+    /** The app's own holder of the state, saved in `<work>/phone-state.json`. */
+    private fun phone() = Phone(
+        object : StateFile {
+            private val file = File(workDir, "phone-state.json")
 
-    private val stateFile get() = File(workDir, "phone-state.json")
+            override fun read() = file.takeIf { it.exists() }?.readBytes()
+
+            override fun write(bytes: ByteArray) = file.writeBytes(bytes)
+
+            override fun setAside() = error("not used")
+        },
+        { _, _ -> DirBlobStore(storeDir!!) },
+        { System.currentTimeMillis() / 1000 },
+    )
 
     @Test
     fun phoneStep() {
         assumeTrue(step != null && storeDir != null && workDir != null)
+        val phone = phone()
+        val offer = PairingOffer.fromUri(File(workDir, "offer.uri").readText())
+        val id = offer.fingerprintText()
+        fun poll(): PollResult {
+            val r = phone.onDesktop(id) { d -> poll(d).let { it.desktop to it } }
+            assertEquals(PairingStatus.Paired, r.desktop.pairing.status, r.notice)
+            assertTrue(r.rejected.isEmpty() && r.unsent == null, "${r.rejected} ${r.unsent}")
+            return r
+        }
+        fun send(e: Envelope) = phone.onDesktop(id) { send(it, e) to Unit }
         when (step) {
             "phone-pair" -> {
-                val offer = PairingOffer.fromUri(File(workDir, "offer.uri").readText())
-                val s = client().pair(PhoneState(), offer, S3Credentials("unused", "unused"))
-                stateFile.writeBytes(s.encode())
-                println("phone ${client().fingerprint(s)} requested pairing")
+                phone.pair(offer, S3Credentials("unused", "unused"))
+                println("phone ${phone.fingerprint} requested pairing; ${phone.state}")
             }
             "phone-poll" -> {
-                val r = client().poll(PhoneState.decode(stateFile.readBytes()))
-                assertEquals(PairingStatus.Paired, r.state.pairing!!.status, r.notice)
-                assertTrue(r.rejected.isEmpty(), r.rejected.toString())
+                val r = poll()
                 assertTrue(r.newItems > 0)
-                r.state.items.forEach { println("received: ${it.payload}") }
-                val s = client().send(r.state, Envelope.text("hello from the phone"))
-                stateFile.writeBytes(s.encode())
+                r.desktop.items.forEach { println("received: ${it.payload}") }
+                send(Envelope.text("hello from the phone"))
+            }
+            "phone-answer" -> {
+                val r = poll()
+                println("${r.desktop.label} has ${r.desktop.inbox.map { it.key }}, ${r.desktop.unread} unread")
+                val q = r.desktop.inbox.single { it.key == "question:q1" }.envelope().question!!
+                send(Envelope.answer(q.id, QuestionStatus.Answered, listOf(q.options.first().label), "for $id"))
+                send(Envelope.reply("t1", "for $id"))
             }
             "phone-repos" -> {
-                val r = client().poll(PhoneState.decode(stateFile.readBytes()))
-                assertEquals(PairingStatus.Paired, r.state.pairing!!.status, r.notice)
-                assertTrue(r.rejected.isEmpty(), r.rejected.toString())
-                val snapshot = r.state.repoSnapshot() ?: error("no repository status received")
+                val d = poll().desktop
+                val snapshot = d.repoSnapshot() ?: error("no repository status received")
                 for (repo in snapshot.repos) {
                     println("repo ${repo.name}: ${repo.openPrs} open, alerts ${repo.alertPrs.map { it.number }}, local ${repo.local}")
                 }
@@ -80,21 +110,16 @@ class InteropStepTest {
                 val expected = Envelope.decode(REPOS_VECTOR.encodeToByteArray()).repos!!
                 assertEquals(expected.repos, snapshot.repos)
                 assertEquals(listOf("o/app"), snapshot.alerts.map { it.name })
-                assertTrue(r.state.inbox.none { it.key == REPOS_ITEM })
-                stateFile.writeBytes(r.state.encode())
+                assertTrue(d.inbox.none { it.key == REPOS_ITEM })
             }
             "phone-drafts" -> {
-                val r = client().poll(PhoneState.decode(stateFile.readBytes()))
-                assertTrue(r.rejected.isEmpty() && r.unsent == null, "${r.rejected} ${r.unsent}")
-                var s = r.state
-                val drafts = s.drafts()
+                val d = poll().desktop
+                val drafts = d.drafts()
                 assertEquals(true, drafts.supported)
                 assertEquals(0 to 0, drafts.waiting to drafts.refused, drafts.entries.toString())
-                for (d in drafts.entries) println("${d.key}: ${d.draft}")
+                for (e in drafts.entries) println("${e.key}: ${e.draft}")
                 fun act(e: Envelope) {
-                    val (next, unsent) = client().draftAction(s, e)
-                    assertEquals(null, unsent)
-                    s = next
+                    assertEquals(null, phone.onDesktop(id) { draftAction(it, e) })
                     println("sent ${e.encode().decodeToString()}")
                 }
                 val mine = drafts.entries.firstOrNull { it.text == "Written on the phone" }?.draft
@@ -114,12 +139,11 @@ class InteropStepTest {
                         act(Envelope.newDraft(PhoneClient.newRequest(), ConvKind.Question, "Written on the phone", "o/app", null, send = false))
                     }
                     else -> {
-                        val c = s.inbox.single { it.key.startsWith("conversation:") }.envelope().conversation!!
+                        val c = d.inbox.single { it.key.startsWith("conversation:") }.envelope().conversation!!
                         assertEquals(ConvStatus.Open to "Changed on the phone ✓", c.status to c.messages.single().body)
                         println("${c.id} is open, and there are no drafts left")
                     }
                 }
-                stateFile.writeBytes(s.encode())
             }
             else -> error("unknown step $step")
         }

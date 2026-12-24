@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import org.radiotube.ghvisualize.android.AppViewModel
 import org.radiotube.ghvisualize.android.Route
 import org.radiotube.ghvisualize.android.UiState
+import org.radiotube.ghvisualize.shared.phone.Desktop
 import org.radiotube.ghvisualize.shared.protocol.Checks
 import org.radiotube.ghvisualize.shared.protocol.CloneStatus
 import org.radiotube.ghvisualize.shared.protocol.CommitStatus
@@ -127,8 +128,8 @@ private fun prBadges(p: PrStatus): AnnotatedString {
 
 /** The repository status on the home screen: a card that opens the list. */
 @Composable
-fun ReposSummaryCard(ui: UiState, model: AppViewModel) {
-    val snapshot = ui.state.repoSnapshot()
+fun ReposSummaryCard(model: AppViewModel, desktop: Desktop) {
+    val snapshot = desktop.repoSnapshot()
     val fail = MaterialTheme.colorScheme.error
     Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { model.open(Route.Repos) }) {
         Column(Modifier.padding(12.dp)) {
@@ -153,9 +154,9 @@ fun ReposSummaryCard(ui: UiState, model: AppViewModel) {
 }
 
 @Composable
-fun ReposScreen(ui: UiState, model: AppViewModel) {
-    val snapshot = ui.state.repoSnapshot()
-    Page("Repositories", ui, model, actions = { TextButton(onClick = model::poll) { Text("Refresh") } }) {
+fun ReposScreen(ui: UiState, model: AppViewModel, desktop: Desktop) {
+    val snapshot = desktop.repoSnapshot()
+    Page("Repositories", ui, model, actions = { TextButton(onClick = { model.poll(desktop.id) }) { Text("Refresh") } }) {
         if (snapshot == null) {
             Text(
                 "No repository status yet. The desktop sends it after its next refresh while this phone is paired " +
@@ -255,12 +256,12 @@ private fun AlertCard(r: RepoStatus, snapshot: RepoSnapshot, onClick: () -> Unit
 }
 
 @Composable
-fun RepoScreen(ui: UiState, model: AppViewModel, path: String) {
-    val snapshot = ui.state.repoSnapshot()
+fun RepoScreen(ui: UiState, model: AppViewModel, desktop: Desktop, path: String) {
+    val snapshot = desktop.repoSnapshot()
     val r = snapshot?.repo(path)
     val uri = LocalUriHandler.current
     val name = r?.let { repoTitle(it, snapshot.repos) } ?: "Repository"
-    Page(name, ui, model, actions = { TextButton(onClick = model::poll) { Text("Refresh") } }) {
+    Page(name, ui, model, actions = { TextButton(onClick = { model.poll(desktop.id) }) { Text("Refresh") } }) {
         if (r == null) {
             Text("The desktop no longer sends this repository.", Modifier.padding(top = 16.dp))
             return@Page

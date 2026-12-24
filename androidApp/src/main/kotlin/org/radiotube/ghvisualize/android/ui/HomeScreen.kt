@@ -8,9 +8,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import org.radiotube.ghvisualize.android.AppViewModel
 import org.radiotube.ghvisualize.android.Route
 import org.radiotube.ghvisualize.android.UiState
+import org.radiotube.ghvisualize.shared.phone.Desktop
 import org.radiotube.ghvisualize.shared.phone.InboxItem
 import org.radiotube.ghvisualize.shared.phone.PairingStatus
 import org.radiotube.ghvisualize.shared.protocol.Envelope
@@ -36,6 +44,7 @@ private val Orange = Color(0xFFE68C28)
 
 @Composable
 fun HomeScreen(ui: UiState, model: AppViewModel) {
+    val desktop = ui.desktop
     Page(
         "ghvisualize", ui, model, top = true,
         actions = {
@@ -43,10 +52,8 @@ fun HomeScreen(ui: UiState, model: AppViewModel) {
             TextButton(onClick = { model.open(Route.Settings) }) { Text("Settings") }
         },
     ) {
-        val pairing = ui.state.pairing
-        when {
-            !ui.loaded -> Text("Loading…")
-            pairing == null -> Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        if (desktop == null) {
+            Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Not paired", style = MaterialTheme.typography.titleMedium)
                     Text(
@@ -56,46 +63,98 @@ fun HomeScreen(ui: UiState, model: AppViewModel) {
                     Button(onClick = { model.open(Route.Pairing) }, Modifier.padding(top = 8.dp)) { Text("Pair with a desktop") }
                 }
             }
-            pairing.status == PairingStatus.Requested -> Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            return@Page
+        }
+        val paired = desktop.pairing.status == PairingStatus.Paired
+        if (ui.state.desktops.size > 1) DesktopBox(ui, model, desktop)
+        if (!paired) {
+            Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Waiting for the desktop", style = MaterialTheme.typography.titleMedium)
                     Text("Trust this phone on the desktop if it shows this fingerprint:", style = MaterialTheme.typography.bodyMedium)
                     Fingerprint(ui.fingerprint)
                 }
             }
-            else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                val name = desktop.name.takeIf { it.isNotEmpty() && ui.state.desktops.size == 1 }
                 Text(
-                    "Paired with ${pairing.desktopFingerprint.take(20)}…" + (ui.lastPoll?.let { " · checked ${formatTime(it)}" } ?: ""),
+                    "Paired with " + (name?.let { "$it, " } ?: "") + desktop.shortFingerprint +
+                        (ui.checked[desktop.id]?.let { " · checked ${formatTime(it.at)}" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f).padding(top = 12.dp),
                 )
-                TextButton(onClick = model::poll) { Text("Refresh") }
+                TextButton(onClick = { model.poll(desktop.id) }) { Text("Refresh") }
             }
-        }
-
-        if (pairing?.status == PairingStatus.Paired) {
-            ReposSummaryCard(ui, model)
-            DraftsSummaryCard(ui, model)
+            ReposSummaryCard(model, desktop)
+            DraftsSummaryCard(ui, model, desktop)
             var note by rememberSaveable { mutableStateOf("") }
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 OutlinedTextField(note, { note = it }, Modifier.weight(1f), label = { Text("Note to the desktop") }, singleLine = true)
                 OutlinedButton(
-                    onClick = { model.sendText(note); note = "" },
+                    onClick = { model.sendText(desktop.id, note); note = "" },
                     enabled = note.isNotBlank() && !ui.busy,
                     modifier = Modifier.padding(start = 8.dp, top = 8.dp),
                 ) { Text("Send") }
             }
         }
 
-        val items = remember(ui.state) { ui.state.inbox.sortedByDescending { it.sentAt } }
-        val unconfirmed = remember(ui.state) { ui.state.unconfirmed }
-        if (items.isEmpty() && pairing?.status == PairingStatus.Paired) {
+        val items = remember(desktop) { desktop.inbox.sortedByDescending { it.sentAt } }
+        val unconfirmed = remember(desktop) { desktop.unconfirmed }
+        if (items.isEmpty() && paired) {
             Text("Nothing is open. Questions from agents and conversations appear here until they are finished.", Modifier.padding(top = 16.dp))
         }
         for (item in items) {
             // Shown on what was sent and on the question or conversation it is about.
             val waiting = (unconfirmed[item.key] ?: unconfirmed[item.about]?.filter { it.key == item.key })?.lastOrNull()
             ItemRow(item, waiting) { model.open(Route.Item(item.key)) }
+        }
+    }
+}
+
+/** The selection box for the [open] desktop, which everything else in the app is about. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DesktopBox(ui: UiState, model: AppViewModel, open: Desktop) {
+    var expanded by remember { mutableStateOf(false) }
+    val unread = remember(ui.state) { ui.state.desktops.associate { it.id to it.unread } }
+    val elsewhere = unread.filterKeys { it != open.id }.values.sum()
+    ExposedDropdownMenuBox(expanded, { expanded = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        OutlinedTextField(
+            open.label, {},
+            Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+            readOnly = true, singleLine = true,
+            label = { Text("Desktop") },
+            supportingText = if (elsewhere > 0) ({ Text("● $elsewhere unread from other desktops", color = MaterialTheme.colorScheme.primary) }) else null,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+        )
+        ExposedDropdownMenu(expanded, { expanded = false }) {
+            for (d in ui.state.desktops) {
+                DropdownMenuItem(
+                    text = { DesktopEntry(d, unread[d.id] ?: 0, ui.checked[d.id]?.problem) },
+                    onClick = { expanded = false; if (d.id != open.id) model.openDesktop(d.id) },
+                    leadingIcon = { RadioButton(d.id == open.id, null) },
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem({ Text("Pair another desktop…") }, { expanded = false; model.open(Route.Pairing) })
+        }
+    }
+}
+
+/** A desktop in the selection box; its fingerprint tells it apart whatever it is called. */
+@Composable
+private fun DesktopEntry(desktop: Desktop, unread: Int, problem: String?) {
+    Column(Modifier.padding(vertical = 4.dp)) {
+        Text(desktop.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (desktop.name.isNotEmpty()) Text(desktop.shortFingerprint, style = MaterialTheme.typography.bodySmall)
+        if (desktop.pairing.status == PairingStatus.Requested) Text("Waiting for it to trust this phone", style = MaterialTheme.typography.bodySmall)
+        if (unread > 0) Text("● $unread unread", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+        if (problem != null) {
+            Text(
+                "Last check: $problem",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

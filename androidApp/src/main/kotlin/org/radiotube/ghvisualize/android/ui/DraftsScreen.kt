@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
@@ -33,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import org.radiotube.ghvisualize.android.AppViewModel
 import org.radiotube.ghvisualize.android.Route
 import org.radiotube.ghvisualize.android.UiState
+import org.radiotube.ghvisualize.shared.phone.Desktop
 import org.radiotube.ghvisualize.shared.phone.DraftEntry
 import org.radiotube.ghvisualize.shared.phone.DraftOp
 import org.radiotube.ghvisualize.shared.phone.Drafts
@@ -53,15 +53,15 @@ import org.radiotube.ghvisualize.shared.protocol.checkDraftText
 private val Orange = Color(0xFFE68C28)
 
 @Composable
-private fun rememberDrafts(ui: UiState): Drafts = remember(ui.state) { ui.state.drafts() }
+private fun rememberDrafts(desktop: Desktop): Drafts = remember(desktop) { desktop.drafts() }
 
 private fun sendLabel(kind: ConvKind) = if (kind == ConvKind.Task) "Give task" else "Send"
 
 private fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
 
 /** Whether the desktop can be told about drafts at all. */
-private fun canAct(ui: UiState, drafts: Drafts) =
-    ui.state.pairing?.status == PairingStatus.Paired && drafts.supported == true && !ui.busy
+private fun canAct(ui: UiState, desktop: Desktop, drafts: Drafts) =
+    desktop.pairing.status == PairingStatus.Paired && drafts.supported == true && !ui.busy
 
 /** Why there are no drafts from the desktop, if so. */
 private fun unavailable(drafts: Drafts): String? = when {
@@ -99,8 +99,8 @@ private fun StateLine(op: DraftOp) {
 
 /** The drafts on the home screen: a card that opens the list, and the way to a new message. */
 @Composable
-fun DraftsSummaryCard(ui: UiState, model: AppViewModel) {
-    val drafts = rememberDrafts(ui)
+fun DraftsSummaryCard(ui: UiState, model: AppViewModel, desktop: Desktop) {
+    val drafts = rememberDrafts(desktop)
     OutlinedCard(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { model.open(Route.Drafts) }) {
         Column(Modifier.padding(12.dp)) {
             Text("Drafts (not sent to agents)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -120,30 +120,30 @@ fun DraftsSummaryCard(ui: UiState, model: AppViewModel) {
                     )
                 }
             }
-            NewButton(ui, model, drafts)
+            NewButton(ui, model, desktop, drafts)
         }
     }
 }
 
 @Composable
-private fun NewButton(ui: UiState, model: AppViewModel, drafts: Drafts) {
+private fun NewButton(ui: UiState, model: AppViewModel, desktop: Desktop, drafts: Drafts) {
     OutlinedButton(
         onClick = { model.open(Route.EditDraft()) },
-        enabled = canAct(ui, drafts),
+        enabled = canAct(ui, desktop, drafts),
         modifier = Modifier.padding(top = 4.dp),
     ) { Text("New question or task…") }
 }
 
 @Composable
-fun DraftsScreen(ui: UiState, model: AppViewModel) {
-    val drafts = rememberDrafts(ui)
-    Page("Drafts", ui, model, actions = { TextButton(onClick = model::poll) { Text("Refresh") } }) {
+fun DraftsScreen(ui: UiState, model: AppViewModel, desktop: Desktop) {
+    val drafts = rememberDrafts(desktop)
+    Page("Drafts", ui, model, actions = { TextButton(onClick = { model.poll(desktop.id) }) { Text("Refresh") } }) {
         Text(
             "Questions and tasks you have not sent. Only you see them, here and in the ghvisualize window; agents do not.",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 4.dp),
         )
-        NewButton(ui, model, drafts)
+        NewButton(ui, model, desktop, drafts)
         unavailable(drafts)?.let { Text(it, Modifier.padding(top = 12.dp)) }
         if (drafts.list != null && drafts.entries.isEmpty()) Text("No drafts.", Modifier.padding(top = 12.dp))
         for (entry in drafts.entries) DraftCard(entry) { model.open(Route.Draft(entry.key)) }
@@ -176,18 +176,6 @@ private fun DraftCard(entry: DraftEntry, onClick: () -> Unit) {
     }
 }
 
-/** A question before something that cannot be taken back. */
-@Composable
-private fun Confirm(title: String, text: String, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onNo,
-        title = { Text(title) },
-        text = { Text(text) },
-        confirmButton = { TextButton(onClick = onYes) { Text(yes, color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton(onClick = onNo) { Text(no) } },
-    )
-}
-
 /** What a draft has besides its text, from the desktop: only shown here. */
 @Composable
 private fun DraftDetails(draft: Draft) {
@@ -197,8 +185,8 @@ private fun DraftDetails(draft: Draft) {
 }
 
 @Composable
-fun DraftScreen(ui: UiState, model: AppViewModel, key: String) {
-    val drafts = rememberDrafts(ui)
+fun DraftScreen(ui: UiState, model: AppViewModel, desktop: Desktop, key: String) {
+    val drafts = rememberDrafts(desktop)
     val entry = drafts.find(key)
     var confirm by rememberSaveable(key) { mutableStateOf(false) }
     Page("Draft", ui, model) {
@@ -211,7 +199,7 @@ fun DraftScreen(ui: UiState, model: AppViewModel, key: String) {
         val written = entry.written
         Column(Modifier.padding(top = 8.dp)) { DraftLabel(entry) }
         Text(entry.title, style = MaterialTheme.typography.titleLarge)
-        if (op != null) OpCard(op, written, ui, model)
+        if (op != null) OpCard(op, written, ui, model, desktop)
         if (draft == null) return@Page
 
         if (written != null) SectionTitle("On the desktop")
@@ -222,9 +210,9 @@ fun DraftScreen(ui: UiState, model: AppViewModel, key: String) {
             Text("The text is longer than this. You can send or delete the draft here, and change it on the desktop.", style = MaterialTheme.typography.bodySmall)
         }
         if (entry.waiting) return@Page
-        val enabled = canAct(ui, drafts)
+        val enabled = canAct(ui, desktop, drafts)
         Row(Modifier.padding(top = 4.dp)) {
-            Button(onClick = { model.draftAction(Envelope.sendDraft(PhoneClient.newRequest(), draft)) }, enabled = enabled) {
+            Button(onClick = { model.draftAction(desktop.id, Envelope.sendDraft(PhoneClient.newRequest(), draft)) }, enabled = enabled) {
                 Text(sendLabel(draft.kind))
             }
             OutlinedButton(
@@ -237,7 +225,7 @@ fun DraftScreen(ui: UiState, model: AppViewModel, key: String) {
         if (confirm) {
             Confirm(
                 "Delete this draft?", "It is deleted on the desktop too, for good. It was never sent.", "Delete", "Keep",
-                onYes = { confirm = false; model.draftAction(Envelope.deleteDraft(PhoneClient.newRequest(), draft)) },
+                onYes = { confirm = false; model.draftAction(desktop.id, Envelope.deleteDraft(PhoneClient.newRequest(), draft)) },
                 onNo = { confirm = false },
             )
         }
@@ -246,7 +234,7 @@ fun DraftScreen(ui: UiState, model: AppViewModel, key: String) {
 
 /** What the user did here that the desktop has not done, and what can be done about it. */
 @Composable
-private fun OpCard(op: DraftOp, written: Envelope?, ui: UiState, model: AppViewModel) {
+private fun OpCard(op: DraftOp, written: Envelope?, ui: UiState, model: AppViewModel, desktop: Desktop) {
     var discard by rememberSaveable(op.request) { mutableStateOf(false) }
     OutlinedCard(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Column(Modifier.padding(10.dp)) {
@@ -258,14 +246,14 @@ private fun OpCard(op: DraftOp, written: Envelope?, ui: UiState, model: AppViewM
             }
             Row(Modifier.padding(top = 4.dp)) {
                 if (op.waiting) {
-                    OutlinedButton(onClick = { model.sendDraftActionAgain(op.request) }, enabled = !ui.busy) { Text("Send again") }
+                    OutlinedButton(onClick = { model.sendDraftActionAgain(desktop.id, op.request) }, enabled = !ui.busy) { Text("Send again") }
                 } else if (written != null) {
                     Button(onClick = { model.open(Route.EditDraft(request = op.request)) }, enabled = !ui.busy) { Text("Go on writing") }
                 }
                 // A refused deletion or sending has nothing to lose.
                 val ask = op.waiting || written != null
                 OutlinedButton(
-                    onClick = { if (ask) discard = true else model.forgetDraftAction(op.request) },
+                    onClick = { if (ask) discard = true else model.forgetDraftAction(desktop.id, op.request) },
                     enabled = !ui.busy,
                     modifier = Modifier.padding(start = 8.dp),
                 ) { Text(if (ask) "Discard" else "OK") }
@@ -281,7 +269,7 @@ private fun OpCard(op: DraftOp, written: Envelope?, ui: UiState, model: AppViewM
                 "It is not on the desktop; this phone forgets it."
             },
             "Discard", "Keep",
-            onYes = { discard = false; model.forgetDraftAction(op.request) },
+            onYes = { discard = false; model.forgetDraftAction(desktop.id, op.request) },
             onNo = { discard = false },
         )
     }
@@ -289,14 +277,14 @@ private fun OpCard(op: DraftOp, written: Envelope?, ui: UiState, model: AppViewM
 
 /** Writing a new question or task, or changing a draft. */
 @Composable
-fun DraftEditor(ui: UiState, model: AppViewModel, route: Route.EditDraft) {
-    val drafts = rememberDrafts(ui)
-    val from = remember(route) { ui.state.draftOps.firstOrNull { it.request == route.request }?.envelope() }
+fun DraftEditor(ui: UiState, model: AppViewModel, desktop: Desktop, route: Route.EditDraft) {
+    val drafts = rememberDrafts(desktop)
+    val from = remember(route) { desktop.draftOps.firstOrNull { it.request == route.request }?.envelope() }
     val id = route.id ?: from?.conversationId
     // The desktop's version now; [rev] is the one this text is a change to.
     val current = drafts.list?.list?.firstOrNull { it.id == id }
     val first = remember(route) { current }
-    val repos = remember(ui.state) { ui.state.repoSnapshot()?.repos.orEmpty() }
+    val repos = remember(desktop) { desktop.repoSnapshot()?.repos.orEmpty() }
 
     // The same for a second press of the button.
     val request = rememberSaveable(route) { PhoneClient.newRequest() }
@@ -324,7 +312,7 @@ fun DraftEditor(ui: UiState, model: AppViewModel, route: Route.EditDraft) {
             val clone = repo?.dirName?.takeIf { repos.count { r -> r.name == repo.name } > 1 }
             Envelope.newDraft(request, kind, text, repo?.name, clone, send)
         }
-        model.draftAction(envelope, replaces = route.request)
+        model.draftAction(desktop.id, envelope, replaces = route.request)
     }
 
     val title = if (current != null) "Edit draft" else "New question or task"
@@ -376,7 +364,7 @@ fun DraftEditor(ui: UiState, model: AppViewModel, route: Route.EditDraft) {
             }
         }
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        val enabled = canAct(ui, drafts) && text.isNotBlank() && !outdated
+        val enabled = canAct(ui, desktop, drafts) && text.isNotBlank() && !outdated
         Row(Modifier.padding(top = 8.dp)) {
             Button(onClick = { save(send = false) }, enabled = enabled) { Text(if (current != null) "Save draft" else "Save as draft") }
             OutlinedButton(onClick = { save(send = true) }, enabled = enabled, modifier = Modifier.padding(start = 8.dp)) { Text(sendLabel(kind)) }

@@ -27,16 +27,19 @@ import org.radiotube.ghvisualize.shared.s3.BucketSettings
 @Composable
 fun SettingsScreen(ui: UiState, model: AppViewModel) {
     Page("Settings", ui, model) {
-        val saved = ui.state.bucket
+        // Each desktop has its own; without one, they are for pairing.
+        val desktop = ui.desktop
+        val access = desktop?.access ?: ui.state.access
+        val saved = access.bucket
         var endpoint by rememberSaveable(saved) { mutableStateOf(saved.endpoint) }
         var region by rememberSaveable(saved) { mutableStateOf(saved.region) }
         var bucket by rememberSaveable(saved) { mutableStateOf(saved.bucket) }
         var pathStyle by rememberSaveable(saved) { mutableStateOf(saved.pathStyle) }
-        var accessKey by rememberSaveable(ui.state.credentials) { mutableStateOf(ui.state.credentials?.accessKey ?: "") }
+        var accessKey by rememberSaveable(access.credentials) { mutableStateOf(access.credentials?.accessKey ?: "") }
         // The secret is never shown again; leave it empty to keep the saved one.
         var secretKey by rememberSaveable { mutableStateOf("") }
 
-        SectionTitle("Bucket")
+        SectionTitle(if (ui.state.desktops.size > 1) "Bucket of ${desktop?.label}" else "Bucket")
         Text(
             "Filled in by the pairing code. The phone should have its own keys: an IAM user (or R2/B2/MinIO " +
                 "key) limited to this bucket, or better to the pairing's folder.",
@@ -54,7 +57,7 @@ fun SettingsScreen(ui: UiState, model: AppViewModel) {
         OutlinedTextField(accessKey, { accessKey = it }, Modifier.fillMaxWidth(), label = { Text("Access key") }, singleLine = true)
         OutlinedTextField(
             secretKey, { secretKey = it }, Modifier.fillMaxWidth(),
-            label = { Text(if (ui.state.credentials != null) "Secret key (saved; type to replace)" else "Secret key") },
+            label = { Text(if (access.credentials != null) "Secret key (saved; type to replace)" else "Secret key") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -67,15 +70,15 @@ fun SettingsScreen(ui: UiState, model: AppViewModel) {
         Row(Modifier.padding(top = 8.dp)) {
             Button(
                 onClick = {
-                    val secret = secretKey.ifBlank { ui.state.credentials?.secretKey ?: "" }
-                    model.saveSettings(BucketSettings(endpoint.trim(), region.trim(), bucket.trim(), pathStyle), accessKey, secret)
+                    val secret = secretKey.ifBlank { access.credentials?.secretKey ?: "" }
+                    model.saveSettings(desktop?.id, BucketSettings(endpoint.trim(), region.trim(), bucket.trim(), pathStyle), accessKey, secret)
                     secretKey = ""
                 },
                 enabled = !ui.busy,
             ) { Text("Save") }
             OutlinedButton(
-                onClick = model::testConnection,
-                enabled = !ui.busy && ui.state.credentials != null,
+                onClick = { model.testConnection(desktop?.id) },
+                enabled = !ui.busy && access.credentials != null,
                 modifier = Modifier.padding(start = 8.dp),
             ) { Text("Test connection") }
         }

@@ -2,20 +2,22 @@ package org.radiotube.ghvisualize.shared.phone
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import org.radiotube.ghvisualize.shared.dropbox.SeenIds
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.radiotube.ghvisualize.shared.identity.InstanceKey
+import org.radiotube.ghvisualize.shared.pairing.PairingOffer
 import org.radiotube.ghvisualize.shared.protocol.Envelope
-import org.radiotube.ghvisualize.shared.protocol.RepoSnapshot
-import org.radiotube.ghvisualize.shared.s3.BucketSettings
 import org.radiotube.ghvisualize.shared.s3.S3Credentials
 import org.radiotube.ghvisualize.shared.sealed.KemCert
 import org.radiotube.ghvisualize.shared.sealed.ReceivingKey
 import org.radiotube.ghvisualize.shared.wire.B64
+import org.radiotube.ghvisualize.shared.wire.FormatException
 
 /*
  * Everything the phone keeps, in one document. The app stores it encrypted
  * as a whole (Android Keystore), since it holds the instance key's seeds,
- * the receiving keys, the bucket's secret key and the received messages.
+ * the receiving keys, the buckets' secret keys and the received messages.
  */
 
 @Serializable
@@ -143,58 +145,92 @@ data class InboxItem(
     }
 }
 
+/**
+ * What the phone keeps: its identity, which is the same for every desktop,
+ * and the desktops it is paired with. Everything that belongs to a desktop
+ * is in its [Desktop], so nothing of one can get to another.
+ */
 @Serializable
 data class PhoneState(
-    val version: Int = 1,
+    val version: Int = VERSION,
     val identity: StoredIdentity? = null,
-    val receivingKeys: List<StoredReceivingKey> = emptyList(),
-    /** The key id (hex) of the certificate last published for the desktop. */
-    val publishedKeyId: String? = null,
-    val bucket: BucketSettings = BucketSettings(),
-    val credentials: StoredCredentials? = null,
-    val pairing: PairingState? = null,
-    val seen: SeenIds = SeenIds(),
-    val items: List<InboxItem> = emptyList(),
-    /** What the user did with drafts here that the desktop has not done; see [drafts]. */
-    val draftOps: List<DraftOp> = emptyList(),
-    /** The `sentAt` of the repository status that was last looked at for an offer of the drafts. */
-    val draftsOfferSeen: Long? = null,
+    /** At most one for each key, in the order they were paired. */
+    val desktops: List<Desktop> = emptyList(),
+    /** The [Desktop.id] of the one the app shows. */
+    val open: String? = null,
+    /** The bucket settings while no desktop is paired. */
+    val access: BucketAccess = BucketAccess(),
 ) {
     fun encode(): ByteArray = json.encodeToString(serializer(), this).encodeToByteArray()
 
-    /**
-     * The messages and notes for the inbox: everything but the repository
-     * status, the drafts and what is finished. A question or conversation is
-     * finished when the desktop's version says so, never by what was sent from
-     * here; then what was sent about it goes too, and a reply already when the
-     * desktop's version has it. The items themselves stay: a finished one
-     * keeps older versions that arrive late out, and comes back here if the
-     * desktop opens it again.
-     */
-    val inbox: List<InboxItem>
-        get() {
-            val messages = items.filter { it.key !in VIEW_ITEMS }
-            val finished = messages.filter { it.finished }.map { it.key }.toSet()
-            return messages.filter { it.key !in finished && !it.confirmed && it.about !in finished }
-        }
+    fun desktop(id: String?): Desktop? = desktops.firstOrNull { it.id == id }
+
+    /** The desktop the app shows and acts on; null only if none is paired. */
+    val current: Desktop? get() = desktop(open) ?: desktops.firstOrNull()
+
+    /** With [desktop] in place of what is kept of it; nothing changes if it was unpaired meanwhile. */
+    fun replacing(desktop: Desktop): PhoneState = copy(desktops = desktops.map { if (it.id == desktop.id) desktop else it })
+
+    /** After pairing with [desktop], for the first time or again: it is open now. */
+    fun paired(desktop: Desktop): PhoneState {
+        val next = if (desktop(desktop.id) != null) replacing(desktop) else copy(desktops = desktops + desktop)
+        return next.copy(open = desktop.id, access = BucketAccess())
+    }
+
+    /** Show the desktop [id], if it is still there. */
+    fun opening(id: String): PhoneState = if (desktop(id) != null) copy(open = id) else this
 
     /**
-     * What was sent about the open questions and conversations, by their
-     * keys, that waits for the desktop to confirm it; oldest first. Leaves
-     * out replies without [InboxItem.saidBefore]: they may be done already.
+     * Forget the desktop [id] with everything that came from it. If it was
+     * open, another one is now. The bucket settings of the last one stay,
+     * for pairing again.
      */
-    val unconfirmed: Map<String, List<InboxItem>>
-        get() = inbox.filter { it.about != null && (it.saidBefore != null || it.envelope().type != Envelope.REPLY) }
-            .sortedBy { it.sentAt }.groupBy { it.about!! }
+    fun unpaired(id: String): PhoneState {
+        val gone = desktop(id) ?: return this
+        val left = desktops.filter { it.id != id }
+        return copy(
+            desktops = left,
+            open = (current?.takeIf { it.id != id } ?: left.firstOrNull())?.id,
+            access = if (left.isEmpty()) gone.access else access,
+        )
+    }
 
-    /** The desktop's latest repository status, if it sent one. */
-    fun repoSnapshot(): RepoSnapshot? = items.firstOrNull { it.key == REPOS_ITEM }?.envelope()?.repos
+    /** This phone's keys for the bucket of a pairing code that carries none, if some are saved. */
+    fun savedCredentials(offer: PairingOffer): S3Credentials? {
+        val known = desktop(offer.fingerprintText())
+        return (listOfNotNull(known) + desktops).map { it.access }.plus(access)
+            .firstOrNull { it.credentials != null && it.isFor(offer.bucketSettings) }?.credentials?.credentials()
+    }
 
-    override fun toString() = "PhoneState(paired=${pairing?.status}, items=${items.size})"
+    /**
+     * How often to poll [desktop] while the app is on screen, in seconds.
+     * The ones that are not open are polled too: a desktop seals only to a
+     * certificate of the last 14 days, and what waits in the bucket is
+     * accepted for 30.
+     */
+    fun pollEvery(desktop: Desktop): Long = when {
+        desktop.id != current?.id -> 60
+        desktop.pairing.status == PairingStatus.Requested -> 5
+        else -> 20
+    }
+
+    override fun toString() = "PhoneState(open=$open, desktops=$desktops)"
 
     companion object {
+        const val VERSION = 2
+
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-        fun decode(bytes: ByteArray): PhoneState = json.decodeFromString(serializer(), bytes.decodeToString())
+        /** The state in [bytes]; one saved by an app for a single desktop becomes one with that desktop. */
+        fun decode(bytes: ByteArray): PhoneState {
+            val saved = json.parseToJsonElement(bytes.decodeToString()).jsonObject
+            val version = saved["version"]?.jsonPrimitive?.intOrNull ?: throw FormatException("the data does not say its format")
+            return when {
+                version !in 1..VERSION -> throw FormatException("the data is in format $version, from another version of the app")
+                // Not by the number: such an app that opened a newer state saves its own format with the newer number.
+                "desktops" !in saved -> json.decodeFromJsonElement(PhoneStateV1.serializer(), saved).upgrade()
+                else -> json.decodeFromJsonElement(serializer(), saved)
+            }
+        }
     }
 }

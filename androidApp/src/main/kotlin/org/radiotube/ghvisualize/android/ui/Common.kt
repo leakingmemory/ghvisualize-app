@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
@@ -47,7 +49,7 @@ fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = colors) { Surface(Modifier.fillMaxSize(), content = content) }
 }
 
-/** A screen: title bar (with Back unless [top], which does [onBack]), status line, scrolling content. */
+/** A screen: title bar (with Back unless [top], which does [onBack]; with the desktop if there are several), status line, scrolling content. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Page(
@@ -63,7 +65,15 @@ fun Page(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(title) },
+                title = {
+                    Column {
+                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // Which desktop this is about; the home screen has the selection box.
+                        ui.desktop?.takeIf { !top && ui.state.desktops.size > 1 }?.let {
+                            Text(it.label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                },
                 navigationIcon = { if (!top) TextButton(onClick = onBack) { Text("Back") } },
                 actions = {
                     if (ui.busy) CircularProgressIndicator(Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
@@ -93,6 +103,18 @@ fun StatusLine(ui: UiState, model: AppViewModel) {
         )
         TextButton(onClick = model::clearStatus) { Text("OK") }
     }
+}
+
+/** A question before something that cannot be taken back. */
+@Composable
+fun Confirm(title: String, text: String, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onNo,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { TextButton(onClick = onYes) { Text(yes, color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = onNo) { Text(no) } },
+    )
 }
 
 @Composable

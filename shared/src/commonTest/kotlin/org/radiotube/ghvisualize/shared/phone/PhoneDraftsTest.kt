@@ -12,6 +12,7 @@ import org.radiotube.ghvisualize.shared.dropbox.BlobStore
 import org.radiotube.ghvisualize.shared.dropbox.Mailbox
 import org.radiotube.ghvisualize.shared.dropbox.MemoryBlobStore
 import org.radiotube.ghvisualize.shared.dropbox.MemorySeenIdsStore
+import org.radiotube.ghvisualize.shared.identity.InstanceKey
 import org.radiotube.ghvisualize.shared.pairing.PairingException
 import org.radiotube.ghvisualize.shared.pairing.PairingOffer
 import org.radiotube.ghvisualize.shared.pairing.TestDesktop
@@ -43,20 +44,21 @@ class PhoneDraftsTest {
     private var now = T
     private val bucket = MemoryBlobStore()
     private val store = PhoneStore(bucket)
-    private var saved = PhoneState()
-    private val client = PhoneClient({ _, _ -> store }, { now }, { saved = it })
+    private var saved: Desktop? = null
+    private val me = InstanceKey.generate()
+    private val client = PhoneClient(me, { _, _ -> store }, { now }, { saved = it })
     private lateinit var desktop: Mailbox
 
     /** A phone that a desktop trusts. */
-    private fun paired(): PhoneState {
+    private fun paired(): Desktop {
         val d = TestDesktop(bucket, "AKIDPHONE", "phone-secret")
         d.publishOffer()
-        val s = client.pair(PhoneState(), PairingOffer.fromUri(d.offer.toUri()))
+        val s = client.pair(null, PairingOffer.fromUri(d.offer.toUri()))
         assertFailsWith<PairingException> { client.draftAction(s, new("too early")) }
         val keys = ReceivingKeys.rotate(emptyList(), d.instance, now).first
-        desktop = Mailbox(bucket, d.offer.prefix, d.instance, keys, client.instanceKey(s).public, MemorySeenIdsStore())
+        desktop = Mailbox(bucket, d.offer.prefix, d.instance, keys, me.public, MemorySeenIdsStore())
         desktop.publishCert()
-        return client.poll(s).state
+        return client.poll(s).desktop
     }
 
     private fun new(text: String, send: Boolean = false) = Envelope.newDraft(PhoneClient.newRequest(), ConvKind.Task, text, null, null, send)
@@ -75,11 +77,11 @@ class PhoneDraftsTest {
     private fun desktopGets(): List<Envelope> = desktop.receive(now).messages.map { Envelope.decode(it.plaintext) }
 
     /** A phone that has the draft t1 from the desktop. */
-    private fun withDraft(draft: Draft = T1): PhoneState {
+    private fun withDraft(draft: Draft = T1): Desktop {
         val s = paired()
         desktopSends(status(true))
         desktopHas(draft)
-        return client.poll(s).state
+        return client.poll(s).desktop
     }
 
     private fun Drafts.single() = entries.single()
@@ -91,7 +93,7 @@ class PhoneDraftsTest {
 
         // A desktop from before drafts would refuse the question.
         desktopSends(status(null))
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertTrue(desktopGets().isEmpty())
         assertEquals(false, s.drafts().supported)
         assertNull(s.drafts().list)
@@ -99,46 +101,46 @@ class PhoneDraftsTest {
         // The desktop is updated. The question does not get through at first.
         desktopSends(status(false))
         store.offline = true
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertTrue(desktopGets().isEmpty())
         store.offline = false
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertEquals(listOf(Envelope.draftsOn()), desktopGets())
         assertEquals(true, s.drafts().supported)
         assertNull(s.drafts().list)
 
         // Once for each offer: the desktop offers them again if it forgot.
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertTrue(desktopGets().isEmpty())
         desktopSends(status(true))
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertTrue(desktopGets().isEmpty())
         desktopSends(status(false))
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertEquals(1, desktopGets().size)
 
         desktopHas(T1)
         val r = client.poll(s)
         assertEquals(0, r.newItems)
-        assertEquals(T1, r.state.drafts().single().draft)
+        assertEquals(T1, r.desktop.drafts().single().draft)
 
         // Put back to a version without drafts: what the phone has is outdated.
         desktopSends(status(null))
-        val old = client.poll(r.state).state.drafts()
+        val old = client.poll(r.desktop).desktop.drafts()
         assertEquals(false to 0, old.supported to old.entries.size)
     }
 
     @Test
     fun an_offer_that_came_before_the_app_was_updated_is_answered() {
-        // The state as the version before drafts saved it: without the new fields.
+        // Saved without the fields for drafts.
         var s = paired()
         desktopSends(status(false))
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         desktopGets()
-        val before = s.copy(draftsOfferSeen = null).encode().decodeToString()
+        val before = PhoneState(desktops = listOf(s.copy(draftsOfferSeen = null))).encode().decodeToString()
             .replace(",\"draftOps\":[]", "").replace(",\"draftsOfferSeen\":null", "")
         assertFalse("draftOps" in before || "draftsOfferSeen" in before)
-        client.poll(PhoneState.decode(before.encodeToByteArray()))
+        client.poll(PhoneState.decode(before.encodeToByteArray()).current!!)
         assertEquals(listOf(Envelope.draftsOn()), desktopGets())
     }
 
@@ -148,26 +150,27 @@ class PhoneDraftsTest {
         assertTrue(s.inbox.isEmpty() && s.items.none { it.unread })
         // Changed there, then sent: it comes back as a conversation, not a draft.
         desktopHas(T1.copy(rev = "r2", text = "Two"), Draft("t2", "r1"))
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertEquals(listOf("Two", ""), s.drafts().entries.map { it.text })
         desktopSends(Envelope(type = Envelope.CONVERSATION, conversation = Conversation(id = "t1", title = "Two")))
         desktopHas(Draft("t2", "r1"))
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertEquals(listOf("t2"), s.drafts().entries.map { it.key })
         assertEquals(listOf("conversation:t1"), s.inbox.map { it.key })
 
         // An older list arriving late changes nothing.
         desktop.send(Envelope(type = Envelope.DRAFTS, drafts = DraftList(listOf(T1))).encode(), now - 1)
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertEquals(listOf("t2"), s.drafts().entries.map { it.key })
 
         // Many newer messages do not push the list out: it only comes again when it changes.
         val full = s.copy(items = s.items + List(MAX_ITEMS) { InboxItem("message:$it", false, now + 10, now + 10, "x") })
         desktopSends(Envelope.text("one more"))
-        val after = client.poll(full).state
+        val after = client.poll(full).desktop
         assertEquals(MAX_ITEMS, after.items.size)
         assertEquals(1, after.drafts().entries.size)
-        assertEquals(after, PhoneState.decode(after.encode()))
+        val state = PhoneState(desktops = listOf(after))
+        assertEquals(state, PhoneState.decode(state.encode()))
     }
 
     @Test
@@ -175,7 +178,7 @@ class PhoneDraftsTest {
         var s = paired()
         desktopSends(status(true))
         desktopHas()
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         store.offline = true
         val e = new("Fix it\nand test it")
         val (kept, why) = client.draftAction(s, e)
@@ -191,21 +194,21 @@ class PhoneDraftsTest {
         // Polls try again; the status says that it is still here.
         var r = client.poll(kept)
         assertIs<Offline>(r.unsent)
-        assertEquals(kept.draftOps, r.state.draftOps)
+        assertEquals(kept.draftOps, r.desktop.draftOps)
         store.offline = false
         now += 60
-        r = client.poll(r.state)
+        r = client.poll(r.desktop)
         assertNull(r.unsent)
-        assertEquals(now, r.state.draftOps.single().sentAt)
+        assertEquals(now, r.desktop.draftOps.single().sentAt)
         assertEquals(listOf(e), desktopGets())
         // Sent, but still not shown as done.
-        assertTrue(r.state.drafts().single().waiting)
-        client.poll(r.state)
+        assertTrue(r.desktop.drafts().single().waiting)
+        client.poll(r.desktop)
         assertTrue(desktopGets().isEmpty())
 
         // The desktop did it.
         desktopHas(Draft("t4", "r1", ConvKind.Task, "Fix it", text = "Fix it\nand test it"), done = listOf(DoneRequest(e.request)))
-        s = client.poll(r.state).state
+        s = client.poll(r.desktop).desktop
         assertTrue(s.draftOps.isEmpty())
         assertEquals("t4", s.drafts().single().key)
         assertFalse(s.drafts().single().waiting)
@@ -220,7 +223,7 @@ class PhoneDraftsTest {
         val (kept, why) = client.draftAction(s, e)
         assertIs<Offline>(why)
         store.lossy = false
-        val sent = client.poll(kept).state
+        val sent = client.poll(kept).desktop
         val (again, none) = client.sendDraftActionAgain(sent, e.request!!)
         assertNull(none)
         assertEquals(listOf(e, e, e), desktopGets())
@@ -250,7 +253,7 @@ class PhoneDraftsTest {
 
         val done = listOf(DoneRequest(e.request!!))
         desktopHas(T1.copy(rev = "r2", kind = ConvKind.Question, text = "Why?"), done = done)
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertNull(s.drafts().single().op)
 
         // Sent: over with a list without it.
@@ -260,7 +263,7 @@ class PhoneDraftsTest {
         assertNull(s.drafts().single().written)
         assertEquals("Why?", s.drafts().single().text)
         desktopHas(done = done + DoneRequest(send.request!!))
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         assertTrue(s.drafts().entries.isEmpty() && s.draftOps.isEmpty())
     }
 
@@ -273,7 +276,7 @@ class PhoneDraftsTest {
         val theirs = T1.copy(rev = "r2", text = "Theirs")
         val refused = DoneRequest(e.request!!, "changed meanwhile.")
         desktopHas(theirs, done = listOf(refused))
-        s = client.poll(s).state
+        s = client.poll(s).desktop
         var entry = s.drafts().single()
         assertEquals("changed meanwhile.", entry.op!!.refused)
         assertFalse(entry.waiting)
@@ -289,9 +292,9 @@ class PhoneDraftsTest {
         val deleting = client.draftAction(s, delete).first
         assertEquals(listOf(null, "Mine"), deleting.drafts().entries.map { it.written?.body })
         desktopHas(done = listOf(refused, DoneRequest(delete.request!!)))
-        entry = client.poll(deleting).state.drafts().single()
+        entry = client.poll(deleting).desktop.drafts().single()
         assertEquals(null to "Mine", entry.draft to entry.text)
-        assertNotNull(client.poll(deleting).state.drafts().find("t1"))
+        assertNotNull(client.poll(deleting).desktop.drafts().find("t1"))
 
         // Going on from it replaces it, and is a change to their version.
         val next = Envelope.changeDraft(PhoneClient.newRequest(), "t1", "r2", ConvKind.Task, "Both", send = false)
@@ -304,8 +307,8 @@ class PhoneDraftsTest {
     fun unpairing_forgets_the_drafts() {
         val s = client.draftAction(withDraft(), new("Mine")).first
         assertEquals(2, s.drafts().entries.size)
-        val u = client.unpair(s)
-        assertTrue(u.drafts().entries.isEmpty() && u.draftOps.isEmpty() && u.draftsOfferSeen == null)
+        val u = PhoneState().paired(s).unpaired(s.id)
+        assertTrue(u.desktops.isEmpty())
     }
 
     private companion object {

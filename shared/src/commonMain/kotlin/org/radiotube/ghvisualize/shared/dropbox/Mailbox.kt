@@ -173,4 +173,13 @@ class Mailbox(
         }
         return Delivery(messages.sortedBy { it.sentAt }, rejected)
     }
+
+    /** Move what the peer has not taken from here to the mailbox [to], with the same peer: it is sealed for it wherever it is. */
+    fun moveUntaken(to: Mailbox) {
+        for (obj in store.list(inboxOf(peer))) {
+            val bytes = store.get(obj) ?: continue // taken meanwhile
+            to.store.put(to.inboxOf(peer) + obj.substringAfterLast('/'), bytes)
+            store.delete(obj)
+        }
+    }
 }

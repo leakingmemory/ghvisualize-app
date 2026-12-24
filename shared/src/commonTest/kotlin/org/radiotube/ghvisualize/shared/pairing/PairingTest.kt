@@ -13,12 +13,17 @@ import org.radiotube.ghvisualize.shared.identity.InstanceKey
 import org.radiotube.ghvisualize.shared.wire.toHex
 
 /** A desktop's side of pairing, as `pairing.rs` does it, for tests. */
-class TestDesktop(val store: BlobStore, phoneAk: String? = null, phoneSk: String? = null) {
-    val instance = InstanceKey.generate()
+class TestDesktop(
+    val store: BlobStore,
+    phoneAk: String? = null,
+    phoneSk: String? = null,
+    val instance: InstanceKey = InstanceKey.generate(),
+    bucket: String = "my-bucket",
+) {
     val offer = PairingOffer(
         endpoint = "https://s3.eu-north-1.amazonaws.com",
         region = "eu-north-1",
-        bucket = "my-bucket",
+        bucket = bucket,
         pathStyle = false,
         prefix = "ghvisualize/${Crypto.randomBytes(16).toHex()}",
         fingerprint = instance.public.fingerprintBytes(),
